@@ -10,9 +10,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
+
+const testXAttrPrefix = "user.wsfs_test."
 
 type Config struct {
 	WsfsBin       string
@@ -34,19 +37,20 @@ type Case interface {
 }
 
 type Env struct {
-	CaseName   string
-	CaseRoot   string
-	BackendDir string
-	MountRoot  string
-	MountDir   string
-	MountArg   string
-	LogsDir    string
-	ServerLog  string
-	MountLog   string
-	Endpoint   string
-	OwnServer  bool
-	BreakConn  func() error
-	StopMount  func() error
+	CaseName     string
+	CaseRoot     string
+	BackendDir   string
+	MountRoot    string
+	MountDir     string
+	MountArg     string
+	LogsDir      string
+	ServerConfig string
+	ServerLog    string
+	MountLog     string
+	Endpoint     string
+	OwnServer    bool
+	BreakConn    func() error
+	StopMount    func() error
 }
 
 type Result struct {
@@ -120,13 +124,14 @@ func (r *Runner) RunCase(ctx context.Context, c Case) Result {
 	res.WorkDir = caseRoot
 
 	env := &Env{
-		CaseName:   c.Name(),
-		CaseRoot:   caseRoot,
-		BackendDir: filepath.Join(caseRoot, "backend"),
-		LogsDir:    filepath.Join(caseRoot, "logs"),
-		ServerLog:  filepath.Join(caseRoot, "logs", "server.log"),
-		MountLog:   filepath.Join(caseRoot, "logs", "mount.log"),
-		OwnServer:  r.cfg.Endpoint == "",
+		CaseName:     c.Name(),
+		CaseRoot:     caseRoot,
+		BackendDir:   filepath.Join(caseRoot, "backend"),
+		LogsDir:      filepath.Join(caseRoot, "logs"),
+		ServerConfig: filepath.Join(caseRoot, "server.toml"),
+		ServerLog:    filepath.Join(caseRoot, "logs", "server.log"),
+		MountLog:     filepath.Join(caseRoot, "logs", "mount.log"),
+		OwnServer:    r.cfg.Endpoint == "",
 	}
 	if r.cfg.Endpoint != "" {
 		env.Endpoint = r.cfg.Endpoint
@@ -402,16 +407,40 @@ func (r *Runner) forceStopMount(env *Env, proc *Process) error {
 }
 
 func (r *Runner) startServer(env *Env, port int) (*Process, error) {
+	if err := writeServerConfig(env.ServerConfig, env.BackendDir, port); err != nil {
+		return nil, fmt.Errorf("write server config: %w", err)
+	}
+
 	cmd := exec.Command(
 		r.cfg.WsfsBin,
-		"quick-serve",
-		"--storage", env.BackendDir,
-		"--xattr-prefix", "user.wsfs_test.",
+		"serve",
+		"--config", env.ServerConfig,
 		"--level", "debug",
 		"--no-log-color",
-		fmt.Sprintf("127.0.0.1:%d", port),
 	)
 	return StartProcess("server", env.ServerLog, cmd)
+}
+
+func writeServerConfig(path, storagePath string, port int) error {
+	content := fmt.Sprintf(`[Listener]
+Network = "tcp"
+Address = "127.0.0.1:%d"
+
+[WSFS]
+Enable = true
+AllowedXAttrPrefix = [%s]
+
+[Anonymous]
+Enable = true
+ReadOnly = false
+Storage = "main"
+
+[[Storages]]
+Id = "main"
+Path = %s
+`, port, strconv.Quote(testXAttrPrefix), strconv.Quote(storagePath))
+
+	return os.WriteFile(path, []byte(content), 0o644)
 }
 
 func (r *Runner) startMount(env *Env) (*Process, error) {
@@ -419,7 +448,7 @@ func (r *Runner) startMount(env *Env) (*Process, error) {
 		r.cfg.WsfsBin,
 		"mount",
 		"--struct-timeout", fmt.Sprintf("%d", r.cfg.StructTimeout),
-		"--xattr-prefix", "user.wsfs_test.",
+		"--xattr-prefix", testXAttrPrefix,
 		"--level", "debug",
 		"--no-log-color",
 		env.Endpoint,

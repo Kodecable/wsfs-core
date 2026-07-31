@@ -301,22 +301,14 @@ func (s *session) preparePrefetchDir(dirBase string, entry fs.DirEntry) (*prefet
 	}, nil
 }
 
-func (s *session) nextPrefetchDir(first []fs.DirEntry, dirBase string, start int, used *int) (*prefetchDirState, int, error) {
-	for i := start; i < len(first); i++ {
-		if *used >= maxPrefetchDirs {
-			return nil, i, nil
-		}
-		if !first[i].IsDir() {
-			continue
-		}
-		*used++
-		state, err := s.preparePrefetchDir(dirBase, first[i])
-		if err != nil {
-			return nil, i + 1, err
-		}
-		return state, i + 1, nil
+// appendPrefetchTarget keeps the prefetch sequence identical to the ROOT
+// sequence visible to the client.  fs.DirEntry.IsDir may disagree with the
+// serialized mode when metadata lookup fails or a symlink is resolved.
+func appendPrefetchTarget(targets []fs.DirEntry, entry fs.DirEntry, dirent wsfsprotocol.Dirent) []fs.DirEntry {
+	if dirent.Mode&uint32(os.ModeDir) == 0 {
+		return targets
 	}
-	return nil, len(first), nil
+	return append(targets, entry)
 }
 
 func (s *session) streamPrefetchDir(rsp *util.Buffer, clientMark uint8, state *prefetchDirState) (failed bool) {
@@ -376,8 +368,13 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 	// 发送第一批 ROOT 条目
 	rsp := bufPool.Get().(*util.Buffer)
 	rsp.Write([]byte{clientMark, wsfsprotocol.ErrorPartialResponse})
+	prefetchTargets := make([]fs.DirEntry, 0, len(first))
 	for _, entry := range first {
-		s.writeDirentChunk(rsp, clientMark, s.lookupDirentSafe(dirBase, entry))
+		dirent := s.lookupDirentSafe(dirBase, entry)
+		s.writeDirentChunk(rsp, clientMark, dirent)
+		if !disablePrefetch {
+			prefetchTargets = appendPrefetchTarget(prefetchTargets, entry, dirent)
+		}
 	}
 
 	// 继续读剩余 ROOT 条目
@@ -420,15 +417,12 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 	// - An empty directory is represented naturally: PREFETCH begins its section,
 	//   then the next indicator arrives without any CONTINUE records in between.
 	prefetchCount := 0
-	for idx := 0; idx < len(first) && prefetchCount < maxPrefetchDirs; {
-		state, nextIdx, err := s.nextPrefetchDir(first, dirBase, idx, &prefetchCount)
-		idx = nextIdx
+	for targetIdx := 0; targetIdx < len(prefetchTargets) && prefetchCount < maxPrefetchDirs; {
+		state, err := s.preparePrefetchDir(dirBase, prefetchTargets[targetIdx])
+		prefetchCount++
 		if err != nil {
 			s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "read prefetch dir failed")
 			return
-		}
-		if state == nil {
-			continue
 		}
 
 		rsp := bufPool.Get().(*util.Buffer)
@@ -439,12 +433,20 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 			if !s.streamPrefetchDir(rsp, clientMark, state) {
 				s.write(rsp.Done())
 				putBuf(rsp)
+				targetIdx++
 				break
 			}
 
-			nextState, newIdx, err := s.nextPrefetchDir(first, dirBase, idx, &prefetchCount)
-			idx = newIdx
-			if err != nil || nextState == nil {
+			targetIdx++
+			if targetIdx >= len(prefetchTargets) || prefetchCount >= maxPrefetchDirs {
+				putBuf(rsp)
+				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "read prefetch dir failed")
+				return
+			}
+
+			nextState, err := s.preparePrefetchDir(dirBase, prefetchTargets[targetIdx])
+			prefetchCount++
+			if err != nil {
 				putBuf(rsp)
 				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "read prefetch dir failed")
 				return

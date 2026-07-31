@@ -26,10 +26,6 @@ or platform-specific mount code.
 - A Windows environment where drive-letter mounts are allowed
 - A built `wsfs` binary
 
-The current repository has the Windows harness adapter structure, but it still
-needs real Windows execution to validate runtime behavior and adjust any
-platform-specific expectations.
-
 ## Usage
 
 ```bash
@@ -44,7 +40,7 @@ go run . --wsfs-bin ../../build/wsfs-linux-amd64
 
 To test only the mount client against an already-running server, pass an
 endpoint and a relative test directory. In this mode the runner does not start
-`quick-serve`; before each case it removes and recreates the test directory
+`serve` with a per-case generated configuration; before each case it removes and recreates the test directory
 through the mount, and all case operations stay under that directory:
 
 ```bash
@@ -72,6 +68,7 @@ The default work directory is:
 Each case creates:
 
 - `backend/` when the runner starts its own server
+- `server.toml` when the runner starts its own server
 - `mount/` on Unix, or a platform-specific mount target on Windows
 - `logs/server.log`
 - `logs/mount.log`
