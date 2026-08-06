@@ -2,6 +2,8 @@ package harness
 
 import (
 	"context"
+	cryptorand "crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -21,15 +23,16 @@ type Config struct {
 	WsfsBin       string
 	WorkRoot      string
 	Endpoint      string
-	StorageDir    string
-	TestDir       string
+	EndpointRoot  string
+	Advanced      bool
+	SudoPath      string
 	StructTimeout int
 	KeepWork      bool
-	Verbose       bool
 }
 
 type Case interface {
 	Name() string
+	RequiresAdvanced() bool
 	Setup(context.Context, *Env) error
 	Run(ctx context.Context, env *Env) error
 	Verify(context.Context, *Env) error
@@ -60,26 +63,43 @@ type Result struct {
 }
 
 type Runner struct {
-	cfg      Config
-	platform Platform
+	cfg         Config
+	platform    Platform
+	storage     advancedStorage
+	advancedDir string
+	prepared    bool
+	hadFailures bool
 }
 
 func NewRunner(cfg Config) (*Runner, error) {
 	if cfg.WsfsBin == "" {
 		return nil, errors.New("wsfs binary path is required")
 	}
-	if cfg.Endpoint != "" && cfg.TestDir == "" {
-		return nil, errors.New("test dir is required when using an external endpoint")
-	}
 	if cfg.WorkRoot == "" {
 		return nil, errors.New("work root is required")
 	}
-	if cfg.TestDir != "" {
-		testDir, err := cleanRelativeDir(cfg.TestDir)
-		if err != nil {
-			return nil, err
+	if cfg.Endpoint != "" {
+		if cfg.Advanced {
+			return nil, errors.New("--advanced cannot be used with --endpoint")
 		}
-		cfg.TestDir = testDir
+		if cfg.EndpointRoot == "" {
+			endpointRoot, err := generatedEndpointRoot()
+			if err != nil {
+				return nil, err
+			}
+			cfg.EndpointRoot = endpointRoot
+		} else {
+			endpointRoot, err := cleanRelativeDir(cfg.EndpointRoot)
+			if err != nil {
+				return nil, fmt.Errorf("endpoint work root: %w", err)
+			}
+			cfg.EndpointRoot = endpointRoot
+		}
+	} else if cfg.EndpointRoot != "" {
+		return nil, errors.New("--endpoint-work-root requires --endpoint")
+	}
+	if cfg.Advanced && cfg.SudoPath == "" {
+		return nil, errors.New("sudo path is required with --advanced")
 	}
 	if cfg.StructTimeout < 0 {
 		cfg.StructTimeout = 0
@@ -89,13 +109,6 @@ func NewRunner(cfg Config) (*Runner, error) {
 		return nil, fmt.Errorf("resolve work root: %w", err)
 	}
 	cfg.WorkRoot = absWorkRoot
-	if cfg.StorageDir != "" {
-		absStorageDir, err := filepath.Abs(cfg.StorageDir)
-		if err != nil {
-			return nil, fmt.Errorf("resolve storage dir: %w", err)
-		}
-		cfg.StorageDir = absStorageDir
-	}
 	if err := os.MkdirAll(cfg.WorkRoot, 0o755); err != nil {
 		return nil, fmt.Errorf("create work root: %w", err)
 	}
@@ -103,11 +116,63 @@ func NewRunner(cfg Config) (*Runner, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Runner{cfg: cfg, platform: platform}, nil
+	runner := &Runner{cfg: cfg, platform: platform}
+	if cfg.Advanced {
+		storage, err := newAdvancedStorage(cfg.WorkRoot, cfg.SudoPath)
+		if err != nil {
+			return nil, err
+		}
+		runner.storage = storage
+		runner.advancedDir = storage.ArtifactDir()
+	}
+	return runner, nil
 }
 
-func (r *Runner) RunCase(ctx context.Context, c Case) Result {
-	res := Result{Name: c.Name()}
+func (r *Runner) Prepare() error {
+	if r.prepared {
+		return nil
+	}
+	if r.storage != nil {
+		if err := r.storage.Prepare(); err != nil {
+			r.hadFailures = true
+			return fmt.Errorf("prepare advanced storage: %w", err)
+		}
+	}
+	r.prepared = true
+	return nil
+}
+
+func (r *Runner) Close() error {
+	if r.storage == nil {
+		return nil
+	}
+	err := r.storage.Close(r.cfg.KeepWork || r.hadFailures)
+	if err != nil {
+		return err
+	}
+	r.storage = nil
+	return nil
+}
+
+func (r *Runner) AdvancedArtifactDir() string {
+	return r.advancedDir
+}
+
+func (r *Runner) RunCase(ctx context.Context, c Case) (res Result) {
+	res = Result{Name: c.Name()}
+	defer func() {
+		if res.Err != nil {
+			r.hadFailures = true
+		}
+	}()
+	if !r.prepared {
+		res.Err = errors.New("runner is not prepared")
+		return res
+	}
+	if c.RequiresAdvanced() && !r.cfg.Advanced {
+		res.Err = errors.New("case requires advanced storage")
+		return res
+	}
 
 	caseRoot := filepath.Join(r.cfg.WorkRoot, sanitizeName(c.Name()))
 	absCaseRoot, err := filepath.Abs(caseRoot)
@@ -123,10 +188,19 @@ func (r *Runner) RunCase(ctx context.Context, c Case) Result {
 	}
 	res.WorkDir = caseRoot
 
+	backendDir := filepath.Join(caseRoot, "backend")
+	if r.storage != nil {
+		backendDir, err = r.storage.CaseDir(sanitizeName(c.Name()))
+		if err != nil {
+			res.Err = fmt.Errorf("prepare advanced backend: %w", err)
+			return res
+		}
+	}
+
 	env := &Env{
 		CaseName:     c.Name(),
 		CaseRoot:     caseRoot,
-		BackendDir:   filepath.Join(caseRoot, "backend"),
+		BackendDir:   backendDir,
 		LogsDir:      filepath.Join(caseRoot, "logs"),
 		ServerConfig: filepath.Join(caseRoot, "server.toml"),
 		ServerLog:    filepath.Join(caseRoot, "logs", "server.log"),
@@ -135,9 +209,6 @@ func (r *Runner) RunCase(ctx context.Context, c Case) Result {
 	}
 	if r.cfg.Endpoint != "" {
 		env.Endpoint = r.cfg.Endpoint
-		if r.cfg.StorageDir != "" {
-			env.BackendDir = r.cfg.StorageDir
-		}
 	}
 	requiredDirs := []string{env.LogsDir}
 	if r.cfg.Endpoint == "" {
@@ -190,6 +261,11 @@ func (r *Runner) RunCase(ctx context.Context, c Case) Result {
 
 	var mountProc *Process
 	defer func() {
+		if res.Err == nil && r.cfg.Endpoint != "" && !r.cfg.KeepWork {
+			if err := removeMountDir(env.MountDir); err != nil {
+				res.Err = fmt.Errorf("clean endpoint work root: %w", err)
+			}
+		}
 		if cleanupErr := r.cleanup(env, mountProc, serverProc, proxy); cleanupErr != nil && res.Err == nil {
 			res.Err = cleanupErr
 		}
@@ -243,25 +319,30 @@ func (r *Runner) RunCase(ctx context.Context, c Case) Result {
 func cleanRelativeDir(dir string) (string, error) {
 	clean := filepath.Clean(dir)
 	if clean == "." || filepath.IsAbs(clean) || strings.HasPrefix(clean, ".."+string(filepath.Separator)) || clean == ".." {
-		return "", fmt.Errorf("test dir must be a relative child directory, got %q", dir)
+		return "", fmt.Errorf("directory must be a relative child path, got %q", dir)
 	}
 	return clean, nil
 }
 
+func generatedEndpointRoot() (string, error) {
+	buf := make([]byte, 8)
+	if _, err := cryptorand.Read(buf); err != nil {
+		return "", fmt.Errorf("generate endpoint work root: %w", err)
+	}
+	return filepath.Join(".wsfs-blackbox", "run-"+hex.EncodeToString(buf)), nil
+}
+
 func (r *Runner) verifyStorage() bool {
-	return r.cfg.Endpoint == "" || r.cfg.StorageDir != ""
+	return r.cfg.Endpoint == ""
 }
 
 func (r *Runner) prepareMountDir(env *Env) error {
-	if r.cfg.TestDir != "" {
-		mountDir := filepath.Join(env.MountRoot, r.cfg.TestDir)
+	if r.cfg.Endpoint != "" {
+		mountDir := filepath.Join(env.MountRoot, r.cfg.EndpointRoot)
 		if err := resetMountDir(mountDir); err != nil {
 			return err
 		}
 		env.MountDir = mountDir
-		if r.verifyStorage() {
-			env.BackendDir = filepath.Join(env.BackendDir, r.cfg.TestDir)
-		}
 		return nil
 	}
 
@@ -296,6 +377,13 @@ func resetMountDir(dir string) error {
 		return fmt.Errorf("create mount test dir %q: %w", dir, err)
 	}
 	return assertEmptyDir(dir)
+}
+
+func removeMountDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("remove mount test dir %q: %w", dir, err)
+	}
+	return assertRemoved(dir)
 }
 
 func assertRemoved(path string) error {
@@ -407,7 +495,7 @@ func (r *Runner) forceStopMount(env *Env, proc *Process) error {
 }
 
 func (r *Runner) startServer(env *Env, port int) (*Process, error) {
-	if err := writeServerConfig(env.ServerConfig, env.BackendDir, port); err != nil {
+	if err := writeServerConfig(env.ServerConfig, env.BackendDir, port, r.cfg.Advanced); err != nil {
 		return nil, fmt.Errorf("write server config: %w", err)
 	}
 
@@ -421,7 +509,11 @@ func (r *Runner) startServer(env *Env, port int) (*Process, error) {
 	return StartProcess("server", env.ServerLog, cmd)
 }
 
-func writeServerConfig(path, storagePath string, port int) error {
+func writeServerConfig(path, storagePath string, port int, allowTestXAttr bool) error {
+	xattrPrefixes := ""
+	if allowTestXAttr {
+		xattrPrefixes = strconv.Quote(testXAttrPrefix)
+	}
 	content := fmt.Sprintf(`[Listener]
 Network = "tcp"
 Address = "127.0.0.1:%d"
@@ -438,22 +530,21 @@ Storage = "main"
 [[Storages]]
 Id = "main"
 Path = %s
-`, port, strconv.Quote(testXAttrPrefix), strconv.Quote(storagePath))
+`, port, xattrPrefixes, strconv.Quote(storagePath))
 
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
 func (r *Runner) startMount(env *Env) (*Process, error) {
-	cmd := exec.Command(
-		r.cfg.WsfsBin,
+	args := []string{
 		"mount",
 		"--struct-timeout", fmt.Sprintf("%d", r.cfg.StructTimeout),
-		"--xattr-prefix", testXAttrPrefix,
-		"--level", "debug",
-		"--no-log-color",
-		env.Endpoint,
-		env.MountArg,
-	)
+	}
+	if r.cfg.Advanced {
+		args = append(args, "--xattr-prefix", testXAttrPrefix)
+	}
+	args = append(args, "--level", "debug", "--no-log-color", env.Endpoint, env.MountArg)
+	cmd := exec.Command(r.cfg.WsfsBin, args...)
 	prepareMountCommand(cmd)
 	return StartProcess("mount", env.MountLog, cmd)
 }

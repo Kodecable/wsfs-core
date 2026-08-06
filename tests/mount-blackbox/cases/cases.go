@@ -21,13 +21,15 @@ var cases = []harness.Case{}
 
 type testCase struct {
 	name          string
+	advanced      bool
 	setup         func(context.Context, *harness.Env) error
 	run           func(context.Context, *harness.Env) error
 	verify        func(context.Context, *harness.Env) error
 	verifyStorage func(context.Context, *harness.Env) error
 }
 
-func (c testCase) Name() string { return c.name }
+func (c testCase) Name() string           { return c.name }
+func (c testCase) RequiresAdvanced() bool { return c.advanced }
 func (c testCase) Setup(ctx context.Context, env *harness.Env) error {
 	if c.setup == nil {
 		return nil
@@ -85,9 +87,15 @@ func init() {
 	)
 }
 
-func Lookup(names []string) ([]harness.Case, error) {
+func Lookup(names []string, advancedEnabled bool) ([]harness.Case, error) {
 	if len(names) == 0 {
-		return cases, nil
+		selected := make([]harness.Case, 0, len(cases))
+		for _, c := range cases {
+			if !c.RequiresAdvanced() || advancedEnabled {
+				selected = append(selected, c)
+			}
+		}
+		return selected, nil
 	}
 
 	byName := map[string]harness.Case{}
@@ -100,6 +108,9 @@ func Lookup(names []string) ([]harness.Case, error) {
 		c, ok := byName[name]
 		if !ok {
 			return nil, fmt.Errorf("unknown case %q", name)
+		}
+		if c.RequiresAdvanced() && !advancedEnabled {
+			return nil, fmt.Errorf("case %q requires --advanced", name)
 		}
 		selected = append(selected, c)
 	}
@@ -1435,11 +1446,16 @@ func fileSHA256(path string) ([32]byte, error) {
 	return sum, nil
 }
 
-func Names() []string {
-	names := make([]string, 0, len(cases))
+type CaseInfo struct {
+	Name     string
+	Advanced bool
+}
+
+func List() []CaseInfo {
+	infos := make([]CaseInfo, 0, len(cases))
 	for _, c := range cases {
-		names = append(names, c.Name())
+		infos = append(infos, CaseInfo{Name: c.Name(), Advanced: c.RequiresAdvanced()})
 	}
-	sort.Strings(names)
-	return names
+	sort.Slice(infos, func(i, j int) bool { return infos[i].Name < infos[j].Name })
+	return infos
 }

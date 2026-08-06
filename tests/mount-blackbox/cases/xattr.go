@@ -89,5 +89,5 @@ func containsXattrName(data []byte, want string) bool {
 }
 
 func init() {
-	cases = append(cases, testCase{name: "xattr_regular_file", run: xattrRegularFile, verifyStorage: verifyStorageXattrRegularFile})
+	cases = append(cases, testCase{name: "xattr_regular_file", advanced: true, run: xattrRegularFile, verifyStorage: verifyStorageXattrRegularFile})
 }
