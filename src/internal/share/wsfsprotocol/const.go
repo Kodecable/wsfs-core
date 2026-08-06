@@ -69,6 +69,7 @@ const (
 	ErrorCrossDevice        uint8 = 18
 	ErrorNoXAttr            uint8 = 19
 	ErrorRange              uint8 = 20
+	ErrorOFDLockConflict    uint8 = 21
 )
 
 const (

@@ -78,7 +78,7 @@ failure and when `--keep-work` is set.
 
 ### Advanced Linux Cases
 
-`--advanced` adds Linux-only xattr, `copy_file_range`, reflink, `renameat2`,
+`--advanced` adds Linux-only xattr, `copy_file_range`, `renameat2`,
 `fallocate`, and OFD lock cases. It creates one new Btrfs image below the local
 work root, formats it, mounts it with `-o loop`, and uses separate directories
 inside that mount as the self-hosted server storage for all cases.
@@ -122,7 +122,6 @@ Advanced Linux coverage adds:
 
 - xattr set/create/replace/get/list/remove;
 - `copy_file_range` with non-zero source and destination offsets;
-- full-file and range reflink clones;
 - `RENAME_NOREPLACE` and `RENAME_EXCHANGE`;
 - hole punching through `fallocate` while preserving file size;
 - OFD lock conflict detection, query, release, and reacquisition.

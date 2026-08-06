@@ -7,6 +7,10 @@ import (
 	"wsfs-core/internal/share/wsfsprotocol"
 )
 
+func IsConflict(error) bool {
+	return false
+}
+
 func GetLock(_ int, _ wsfsprotocol.FileLockInfo) (wsfsprotocol.FileLockInfo, error) {
 	return wsfsprotocol.FileLockInfo{}, syscall.ENOTSUP
 }

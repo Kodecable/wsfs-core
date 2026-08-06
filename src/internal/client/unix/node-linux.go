@@ -5,7 +5,6 @@ package unix
 import (
 	"context"
 	"syscall"
-	"unsafe"
 	"wsfs-core/internal/client/session"
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/share/wsfsunixconv"
@@ -15,45 +14,15 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func decodeCloneFileRequest(cmd uint32, input []byte) (srcFD uint32, srcOffset uint64, dstOffset uint64, size uint64, errno syscall.Errno) {
-	switch cmd {
-	case unix.FICLONE:
-		if len(input) < int(unsafe.Sizeof(int32(0))) {
-			return 0, 0, 0, 0, syscall.EINVAL
-		}
-		src := *(*int32)(unsafe.Pointer(&input[0]))
-		if src < 0 {
-			return 0, 0, 0, 0, syscall.EBADF
-		}
-		return uint32(src), 0, 0, 0, 0
-	case unix.FICLONERANGE:
-		if len(input) < int(unsafe.Sizeof(unix.FileCloneRange{})) {
-			return 0, 0, 0, 0, syscall.EINVAL
-		}
-		cloneRange := *(*unix.FileCloneRange)(unsafe.Pointer(&input[0]))
-		if cloneRange.Src_fd < 0 {
-			return 0, 0, 0, 0, syscall.EBADF
-		}
-		return uint32(cloneRange.Src_fd), cloneRange.Src_offset, cloneRange.Dest_offset, cloneRange.Src_length, 0
-	default:
-		return 0, 0, 0, 0, syscall.ENOTTY
-	}
-}
-
 var _ = (fusefs.NodeIoctler)((*fsNode)(nil))
 
-func (n *fsNode) Ioctl(_ context.Context, f fusefs.FileHandle, cmd uint32, arg uint64, input []byte, _ []byte) (int32, syscall.Errno) {
-	fd, ok := f.(uint32)
-	if !ok {
-		return 0, syscall.EBADF
+func (*fsNode) Ioctl(_ context.Context, _ fusefs.FileHandle, cmd uint32, _ uint64, _ []byte, _ []byte) (int32, syscall.Errno) {
+	switch cmd {
+	case unix.FICLONE, unix.FICLONERANGE:
+		return 0, syscall.ENOTSUP
+	default:
+		return 0, syscall.ENOTTY
 	}
-	srcFD, srcOffset, dstOffset, size, errno := decodeCloneFileRequest(cmd, input)
-	if errno != 0 {
-		return 0, errno
-	}
-	_ = arg
-	code := n.fsdata.session.CmdCloneFileRange(srcFD, fd, srcOffset, dstOffset, size)
-	return 0, errnoFromCode(code)
 }
 
 func fileLockToProtocol(fileLock *fuse.FileLock) (wsfsprotocol.FileLockInfo, bool) {

@@ -3,12 +3,17 @@
 package ofdlock
 
 import (
+	"errors"
 	"syscall"
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/share/wsfsunixconv"
 
 	"golang.org/x/sys/unix"
 )
+
+func IsConflict(err error) bool {
+	return errors.Is(err, syscall.EAGAIN)
+}
 
 // At golang.org/x/sys/unix v0.46.0:
 // unix.FcntlFlock available on: linux, darwin, aix, openbsd, zos, solaris

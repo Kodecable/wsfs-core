@@ -18,7 +18,7 @@ const (
 	copyFileRangeClone = 0x00800000
 )
 
-func CloneFileRange(dstFD int, srcFD int, dstOffset uint64, srcOffset uint64, size uint64) error {
+func CloneFileRange(srcFD int, dstFD int, srcOffset uint64, dstOffset uint64, size uint64) error {
 	if size == 0 {
 		// Whole-file clone: copy_file_range with len 0 copies nothing, so
 		// the source size is needed.

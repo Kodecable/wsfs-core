@@ -100,6 +100,13 @@ func wsfsErrCode(err error) uint8 {
 	}
 }
 
+func ofdLockErrorCode(err error) uint8 {
+	if ofdlock.IsConflict(err) {
+		return wsfsprotocol.ErrorOFDLockConflict
+	}
+	return wsfsErrCode(err)
+}
+
 func (s *session) convOwner(fi os.FileInfo) (ownerInfo uint8) {
 	stat := fi.Sys().(*syscall.Stat_t)
 	if stat.Uid == s.fsIds.Uid {
@@ -629,7 +636,7 @@ func (s *session) cmdCloneFileRange(clientMark uint8, req wsfsprotocol.CmdCloneF
 	}
 	sfd2 := rsfd2.(sfd_t)
 
-	err := reflink.CloneFileRange(int(sfd2), int(sfd1), req.DstOffset, req.SrcOffset, req.Size)
+	err := reflink.CloneFileRange(int(sfd1), int(sfd2), req.SrcOffset, req.DstOffset, req.Size)
 	if err != nil {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 		return
@@ -749,7 +756,7 @@ func (s *session) cmdSetFileLockCommon(clientMark uint8, fd uint32, lock wsfspro
 		return
 	}
 	if err := ofdlock.SetLock(int(rsfd.(sfd_t)), lock, blocking); err != nil {
-		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
+		s.writeRspError(clientMark, ofdLockErrorCode(err), "syscall error")
 		return
 	}
 	s.writeRspOK(clientMark)
