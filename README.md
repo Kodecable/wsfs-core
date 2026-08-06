@@ -14,6 +14,8 @@ WSFS-Core can also serve a limited WebDAV and a simple WebUI when serving WSFS.
 
 Download pre-built binaries from the [releases](https://github.com/Kodecable/wsfs-core/releases) or build from source.
 
+For a graphical front end for the client, see [WSFS-GUI](https://github.com/Kodecable/wsfs-gui), which bundles WSFS-Core with its releases.
+
 ### Running a Server
 
 ```bash
