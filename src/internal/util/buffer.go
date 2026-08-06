@@ -19,6 +19,7 @@ func NewBuffer(size int) *Buffer {
 }
 
 var _ = (io.Writer)((*Buffer)(nil))
+var _ = (io.ReaderFrom)((*Buffer)(nil))
 
 func (b *Buffer) Write(d []byte) (n int, err error) {
 	size := len(d)
@@ -29,6 +30,39 @@ func (b *Buffer) Write(d []byte) (n int, err error) {
 	n = copy(b.Bytes[b.written:], d[:size])
 	b.written += n
 	return
+}
+
+// ReadFrom reads one bounded stream into the unused part of the buffer.
+// It verifies that a full buffer is also the end of the source stream.
+func (b *Buffer) ReadFrom(r io.Reader) (int64, error) {
+	var total int64
+	for {
+		if b.written == len(b.Bytes) {
+			var extra [1]byte
+			n, err := r.Read(extra[:])
+			total += int64(n)
+			if n > 0 {
+				return total, io.ErrShortBuffer
+			}
+			if err == io.EOF {
+				return total, nil
+			}
+			if err != nil {
+				return total, err
+			}
+			continue
+		}
+
+		n, err := r.Read(b.Bytes[b.written:])
+		b.written += n
+		total += int64(n)
+		if err == io.EOF {
+			return total, nil
+		}
+		if err != nil {
+			return total, err
+		}
+	}
 }
 
 func (b *Buffer) Written() int {
