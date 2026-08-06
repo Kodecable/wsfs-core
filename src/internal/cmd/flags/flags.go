@@ -29,3 +29,7 @@ func AddFsIDFlags(flags *pflag.FlagSet, uid, gid, otherUID, otherGID *uint32) {
 	flags.Uint32Var(otherUID, "other-uid", 0, "Other uid in filesystem (Unix only)")
 	flags.Uint32Var(otherGID, "other-gid", 0, "Other gid in filesystem (Unix only)")
 }
+
+func AddDebugPprofFlag(flags *pflag.FlagSet, address *string) {
+	flags.StringVar(address, "debug-pprof", "", "Listen address for the debug Go pprof server")
+}

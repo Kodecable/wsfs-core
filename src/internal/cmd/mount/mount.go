@@ -16,9 +16,11 @@ import (
 	cmdflags "wsfs-core/internal/cmd/flags"
 	cmdpassword "wsfs-core/internal/cmd/password"
 	"wsfs-core/internal/util"
+	"wsfs-core/internal/util/debugpprof"
 	"wsfs-core/version"
 
 	"github.com/rs/zerolog"
+	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
 	"github.com/thediveo/enumflag"
 )
@@ -42,6 +44,7 @@ var (
 	flockMode          clientSession.FlockMode
 	xattrPrefixes      []string
 	disableXAttrAppend bool
+	debugPprofAddress  string
 )
 
 var MountCmd = &cobra.Command{
@@ -61,6 +64,18 @@ var MountCmd = &cobra.Command{
 			return cmdexit.New(1, err)
 		}
 		util.SetupZerolog(noLogTime, noLogColor, jsonLog, logLevel)
+		if version.IsDebug() && c.Flags().Changed("debug-pprof") {
+			pprofListener, err := debugpprof.Start(debugPprofAddress)
+			if err != nil {
+				return cmdexit.New(2, fmt.Errorf("start debug pprof: %w", err))
+			}
+			defer func() {
+				if err := pprofListener.Close(); err != nil {
+					log.Warn().Err(err).Msg("Stop debug pprof failed")
+				}
+			}()
+			log.Info().Str("Addr", pprofListener.Address()).Msg("Debug pprof listening")
+		}
 
 		urlArg := args[0]
 		if ok, _ := regexp.MatchString(`.*:?\/\/`, urlArg); !ok {
@@ -151,6 +166,7 @@ func resolveFsIds(c *cobra.Command) (util.FsIds, error) {
 func init() {
 	if version.IsDebug() {
 		logLevel = zerolog.DebugLevel // default debug level in debug mode
+		cmdflags.AddDebugPprofFlag(MountCmd.Flags(), &debugPprofAddress)
 	}
 
 	cmdflags.AddFsIDFlags(MountCmd.Flags(), &uid, &gid, &otherUid, &otherGid)

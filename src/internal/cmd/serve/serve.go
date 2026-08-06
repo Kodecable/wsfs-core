@@ -8,6 +8,7 @@ import (
 	"wsfs-core/internal/server"
 	serverConfig "wsfs-core/internal/server/config"
 	"wsfs-core/internal/util"
+	"wsfs-core/internal/util/debugpprof"
 	"wsfs-core/version"
 
 	"github.com/rs/zerolog"
@@ -21,6 +22,7 @@ var (
 	noLogColor                bool
 	jsonLog                   bool
 	insecureSessionIdMathRand bool
+	debugPprofAddress         string
 	logLevel                  zerolog.Level = zerolog.InfoLevel
 )
 
@@ -30,6 +32,18 @@ var ServeCmd = &cobra.Command{
 	Args:  cobra.NoArgs,
 	RunE: func(c *cobra.Command, _ []string) error {
 		util.SetupZerolog(noLogTime, noLogColor, jsonLog, logLevel)
+		if version.IsDebug() && c.Flags().Changed("debug-pprof") {
+			pprofListener, err := debugpprof.Start(debugPprofAddress)
+			if err != nil {
+				return cmdexit.New(2, fmt.Errorf("start debug pprof: %w", err))
+			}
+			defer func() {
+				if err := pprofListener.Close(); err != nil {
+					log.Warn().Err(err).Msg("Stop debug pprof failed")
+				}
+			}()
+			log.Info().Str("Addr", pprofListener.Address()).Msg("Debug pprof listening")
+		}
 
 		config, err := findAndDecodeConfig(configPath)
 		if err != nil {
@@ -76,6 +90,7 @@ var ServeCmd = &cobra.Command{
 func init() {
 	if version.IsDebug() {
 		logLevel = zerolog.DebugLevel // default debug level in debug mode
+		cmdflags.AddDebugPprofFlag(ServeCmd.Flags(), &debugPprofAddress)
 	}
 
 	ServeCmd.Flags().StringVarP(&configPath, "config", "c", internalDefaultConfigPath, "Path to config file")

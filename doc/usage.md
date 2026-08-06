@@ -55,6 +55,25 @@ On Unix systems, the `serve` command handles the following signals:
 
 The `quick-serve` command handles all the three signals as a graceful shutdown.
 
+### Debug pprof
+
+Debug builds of `serve` and `quick-serve` accept `--debug-pprof` to start a
+separate HTTP listener exposing standard Go pprof endpoints. The listener is
+disabled unless this option is explicitly provided, and release builds do not
+register the option.
+
+Use a loopback address or a protected tunnel. The profiler exposes runtime
+state and must not be bound to an untrusted network.
+
+```shell
+wsfs quick-serve --debug-pprof 127.0.0.1:6060 20001
+go tool pprof http://127.0.0.1:6060/debug/pprof/allocs
+go tool pprof 'http://127.0.0.1:6060/debug/pprof/profile?seconds=30'
+```
+
+`127.0.0.1:0` asks the operating system for a free port; WSFS logs the selected
+address after the listener starts.
+
 ### Reload Command
 
 This command instructs the server to reload its configuration. To view all available options:
@@ -105,6 +124,15 @@ To view all available options and examples:
 
 ```shell
 $ wsfs mount --help
+```
+
+Debug builds of `mount` accept the same `--debug-pprof` option. It profiles the
+mount client process itself, including FUSE request handling and WebSocket
+response processing:
+
+```shell
+wsfs mount --debug-pprof 127.0.0.1:6061 wsfs://localhost:20001/ /mnt/wsfs
+go tool pprof http://127.0.0.1:6061/debug/pprof/allocs
 ```
 
 When connecting over TLS (`wsfss://` or `wsfss+unix://`), you can use `--cert-hash` to pin the server certificate by hash.

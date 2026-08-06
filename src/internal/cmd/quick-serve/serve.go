@@ -14,6 +14,7 @@ import (
 	"wsfs-core/internal/server"
 	serverConfig "wsfs-core/internal/server/config"
 	"wsfs-core/internal/util"
+	"wsfs-core/internal/util/debugpprof"
 	"wsfs-core/version"
 
 	"github.com/rs/zerolog"
@@ -25,16 +26,17 @@ import (
 var randomPasswordRunes = []rune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789!@#$%^&*")
 
 var (
-	uid            uint32
-	gid            uint32
-	otherUid       uint32
-	otherGid       uint32
-	storage        string
-	noLogTime      bool
-	noLogColor     bool
-	jsonLog        bool
-	passwordSource string
-	logLevel       zerolog.Level = zerolog.InfoLevel
+	uid               uint32
+	gid               uint32
+	otherUid          uint32
+	otherGid          uint32
+	storage           string
+	noLogTime         bool
+	noLogColor        bool
+	jsonLog           bool
+	passwordSource    string
+	debugPprofAddress string
+	logLevel          zerolog.Level = zerolog.InfoLevel
 )
 
 const storageId = "main"
@@ -149,6 +151,18 @@ var QuickServeCmd = &cobra.Command{
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(c *cobra.Command, args []string) error {
 		util.SetupZerolog(noLogTime, noLogColor, jsonLog, logLevel)
+		if version.IsDebug() && c.Flags().Changed("debug-pprof") {
+			pprofListener, err := debugpprof.Start(debugPprofAddress)
+			if err != nil {
+				return cmdexit.New(2, fmt.Errorf("start debug pprof: %w", err))
+			}
+			defer func() {
+				if err := pprofListener.Close(); err != nil {
+					log.Warn().Err(err).Msg("Stop debug pprof failed")
+				}
+			}()
+			log.Info().Str("Addr", pprofListener.Address()).Msg("Debug pprof listening")
+		}
 
 		config := serverConfig.Default
 
@@ -197,6 +211,7 @@ var QuickServeCmd = &cobra.Command{
 func init() {
 	if version.IsDebug() {
 		logLevel = zerolog.DebugLevel // default debug level in debug mode
+		cmdflags.AddDebugPprofFlag(QuickServeCmd.Flags(), &debugPprofAddress)
 	}
 
 	cmdflags.AddLoggingFlags(QuickServeCmd.Flags(), &logLevel, &noLogTime, &noLogColor, &jsonLog)
