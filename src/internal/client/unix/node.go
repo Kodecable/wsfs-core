@@ -499,6 +499,19 @@ func (n *fsNode) Lseek(_ context.Context, f fusefs.FileHandle, Off uint64, whenc
 	return off, errnoFromCode(code)
 }
 
+var _ = (fusefs.NodeAllocater)((*fsNode)(nil))
+
+func (n *fsNode) Allocate(_ context.Context, f fusefs.FileHandle, off uint64, size uint64, mode uint32) syscall.Errno {
+	if f == nil {
+		return syscall.EBADF
+	}
+	wipeDataCache(&n.dataCache)
+	wipeAttrCache(&n.attrCache)
+
+	code := n.fsdata.session.CmdAllocate(f.(uint32), mode, off, size)
+	return errnoFromCode(code)
+}
+
 var _ = (fusefs.NodeCopyFileRanger)((*fsNode)(nil))
 
 func (n *fsNode) CopyFileRange(_ context.Context, fhIn fusefs.FileHandle, offIn uint64, out *fusefs.Inode, fhOut fusefs.FileHandle, offOut uint64, len uint64, flags uint64) (uint32, syscall.Errno) {
