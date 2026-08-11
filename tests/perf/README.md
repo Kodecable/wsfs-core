@@ -15,8 +15,10 @@ continuous file transfer through a real WSFS mount.
   their debug pprof listeners. `allocs` is the primary evidence for cumulative
   allocation churn; `heap` records the corresponding live heap view.
 - `snapshots/fuse-upload.jsonl` and `snapshots/fuse-download.jsonl`: 100 ms
-  samples of FUSE `waiting`, `max_background`, and `congestion_threshold` for
-  the corresponding transfer direction.
+  samples of FUSE `waiting`, `max_background`, and `congestion_threshold`,
+  together with the server and mount processes' `VmRSS`, for the corresponding
+  transfer direction. Each measured run also records each process's `VmHWM`
+  (peak resident set size) in `result.json` before the processes exit.
 - `logs/`: service, mount, and `perf` diagnostics. A profile that cannot be
   started never silently disappears: its command error is in the corresponding
   log and in `result.json` when process startup itself fails.
@@ -35,6 +37,69 @@ profiling a release binary that does not register `--debug-pprof`:
 ```shell
 go run . --go-pprof=false --wsfs-bin /path/to/release-wsfs
 ```
+
+## Reproducibility
+
+This is a deliberately favorable local loopback workload. On heterogeneous
+Intel CPUs, scheduler placement on performance and efficiency cores can
+materially affect its throughput. Bind both sides of a comparison to the same
+set of independent performance cores rather than comparing unpinned runs.
+
+For example, on a host where CPUs `2,4,6,8,10` are separate performance cores:
+
+```shell
+taskset -c 2,4,6,8,10 go run . \
+  --wsfs-bin ../../build/wsfs-linux-amd64 \
+  --size 4GiB \
+  --block-size 16MiB \
+  --warmup 1 \
+  --profile all
+```
+
+CPU numbering and core topology are host-specific. Inspect them with `lscpu
+-e` before selecting a CPU set, and avoid placing the benchmark only on
+hyperthread siblings of one physical core.
+
+## Current Regression Baseline
+
+This is the a controlled baseline, captured on 2026-08-11. It is for later
+performance-regression and optimization comparisons only. It is not a
+performance reference for production workloads: the server and client
+communicate over loopback, the output directory is on `/tmp` tmpfs, and the
+transfer data is warmed through the page cache.
+
+Host: 12th Gen Intel(R) Core(TM) i9-12900H, Linux `7.1.5-arch1-2`. 
+
+Build and run commands:
+```shell
+cd src
+CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 \
+  go build -o /tmp/wsfs-current-vector-linux-amd64
+
+cd ../tests/perf
+taskset -c 2,4,6,8,10 go run . \
+  --wsfs-bin /tmp/wsfs-current-vector-linux-amd64 \
+  --output /tmp/wsfs-perf-current-record-4g \
+  --mode upload,download \
+  --size 4GiB \
+  --block-size 16MiB \
+  --warmup 1 \
+  --profile none \
+  --go-pprof=true
+```
+
+The results:
+
+| Direction | Throughput | Go `alloc_space`: server / mount | `VmHWM`: server / mount |
+| --- | ---: | ---: | ---: |
+| upload | 563.08 MiB/s | 37,459,925 B / 72,234,650 B | 16,396,288 B / 16,973,824 B |
+| download | 703.54 MiB/s | 7,939,889 B / 35,757,095 B | 16,396,288 B / 17,383,424 B |
+
+`alloc_space` is the `allocs` pprof before/after delta for the measured
+transfer, after warmup. `VmHWM` is read from `/proc/<pid>/status` before
+server and mount exit. Because those processes are shared by both directions,
+the download `VmHWM` is the cumulative process high-water mark through the
+end of the complete run, not a reset per-direction counter.
 
 ## Build And Run
 

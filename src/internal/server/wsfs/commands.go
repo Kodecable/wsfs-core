@@ -208,7 +208,10 @@ func (s *session) cmdReadDir(clientMark uint8, req wsfsprotocol.CmdReadDirStruct
 				s.write(rsp.Done())
 				rsp.Write([]byte{clientMark, wsfsprotocol.ErrorPartialResponse})
 			}
-			wsfsprotocol.WriteDirentToWriter(wdirent, rsp)
+			if err := wdirent.WriteToBuffer(rsp); err != nil {
+				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "encode directory entry failed")
+				return
+			}
 		}
 
 		if len(dirents) == 0 || errors.Is(readdirerr, io.EOF) {
@@ -233,9 +236,10 @@ func (s *session) cmdGetAttr(clientMark uint8, req wsfsprotocol.CmdGetAttrStruct
 		goto BAD
 	}
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspGetAttrToWriter(wsfsprotocol.RspGetAttr{
+		err = wsfsprotocol.RspGetAttr{
 			FI: makeWSFSFileInfo(fi, mtime, s.convOwner(fi)),
-		}, s.writer)
+		}.WriteAsWSMsg(
+			s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 	return
@@ -255,14 +259,14 @@ func (s *session) lookupDirentSafe(dirBase string, entry fs.DirEntry) wsfsprotoc
 	return wdirent
 }
 
-func (s *session) writeDirentChunk(rsp *util.Buffer, clientMark uint8, wdirent wsfsprotocol.Dirent) {
+func (s *session) writeDirentChunk(rsp *util.Buffer, clientMark uint8, wdirent wsfsprotocol.Dirent) error {
 	requiredSize := 1 + wsfsprotocol.GetDirentRequiredSize(wdirent)
 	if rsp.Written()+requiredSize > MaxMsgSize {
 		s.write(rsp.Done())
 		rsp.Write([]byte{clientMark, wsfsprotocol.ErrorPartialResponse})
 	}
 	rsp.Write([]byte{wsfsprotocol.READDIRPLUS_INDICATOR_CONTINUE})
-	wsfsprotocol.WriteDirentToWriter(wdirent, rsp)
+	return wdirent.WriteToBuffer(rsp)
 }
 
 func (s *session) writePrefetchIndicator(rsp *util.Buffer, clientMark uint8, indicator uint8) {
@@ -311,24 +315,26 @@ func appendPrefetchTarget(targets []fs.DirEntry, entry fs.DirEntry, dirent wsfsp
 	return append(targets, entry)
 }
 
-func (s *session) streamPrefetchDir(rsp *util.Buffer, clientMark uint8, state *prefetchDirState) (failed bool) {
+func (s *session) streamPrefetchDir(rsp *util.Buffer, clientMark uint8, state *prefetchDirState) (failed bool, err error) {
 	defer state.file.Close()
 
 	for {
 		for _, entry := range state.pending {
 			state.count++
 			if state.count > maxPrefetchDirEntries {
-				return true
+				return true, nil
 			}
-			s.writeDirentChunk(rsp, clientMark, s.lookupDirentSafe(state.absPath, entry))
+			if err := s.writeDirentChunk(rsp, clientMark, s.lookupDirentSafe(state.absPath, entry)); err != nil {
+				return false, err
+			}
 		}
 
 		entries, err := state.file.ReadDir(16)
 		if err != nil {
 			if errors.Is(err, io.EOF) {
-				return false
+				return false, nil
 			}
-			return true
+			return true, nil
 		}
 		state.pending = entries
 	}
@@ -371,7 +377,11 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 	prefetchTargets := make([]fs.DirEntry, 0, len(first))
 	for _, entry := range first {
 		dirent := s.lookupDirentSafe(dirBase, entry)
-		s.writeDirentChunk(rsp, clientMark, dirent)
+		if err := s.writeDirentChunk(rsp, clientMark, dirent); err != nil {
+			putBuf(rsp)
+			s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "encode directory entry failed")
+			return
+		}
 		if !disablePrefetch {
 			prefetchTargets = appendPrefetchTarget(prefetchTargets, entry, dirent)
 		}
@@ -381,7 +391,11 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 	for {
 		more, err := f.ReadDir(16)
 		for _, entry := range more {
-			s.writeDirentChunk(rsp, clientMark, s.lookupDirentSafe(dirBase, entry))
+			if err := s.writeDirentChunk(rsp, clientMark, s.lookupDirentSafe(dirBase, entry)); err != nil {
+				putBuf(rsp)
+				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "encode directory entry failed")
+				return
+			}
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			putBuf(rsp)
@@ -430,7 +444,13 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 		s.writePrefetchIndicator(rsp, clientMark, wsfsprotocol.READDIRPLUS_INDICATOR_PREFETCH)
 
 		for {
-			if !s.streamPrefetchDir(rsp, clientMark, state) {
+			failed, streamErr := s.streamPrefetchDir(rsp, clientMark, state)
+			if streamErr != nil {
+				putBuf(rsp)
+				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "encode directory entry failed")
+				return
+			}
+			if !failed {
 				s.write(rsp.Done())
 				putBuf(rsp)
 				targetIdx++
@@ -516,7 +536,7 @@ func (s *session) writeRspWriteStreamClose(clientMark uint8, written uint64) {
 	if !s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
 		return
 	}
-	err := wsfsprotocol.WriteRspWriteStreamCloseToWriter(wsfsprotocol.RspWriteStreamClose{Written: written}, s.writer)
+	err := wsfsprotocol.RspWriteStreamClose{Written: written}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 }
 

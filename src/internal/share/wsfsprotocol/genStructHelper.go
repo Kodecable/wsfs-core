@@ -100,7 +100,44 @@ func parseStructInfos(srcPath string) error {
 	})
 	sortedStructNames = slices.Sorted(maps.Keys(structInfos))
 
-	return err
+	if err != nil {
+		return err
+	}
+	return validateMessageLayouts()
+}
+
+func validateMessageLayouts() error {
+	var containsBytes func(string, map[string]bool) bool
+	containsBytes = func(typeName string, visiting map[string]bool) bool {
+		if visiting[typeName] {
+			return false
+		}
+		visiting[typeName] = true
+		defer delete(visiting, typeName)
+
+		for _, field := range structInfos[typeName].Fields {
+			if field.Type == "[]byte" {
+				return true
+			}
+			if _, ok := structInfos[field.Type]; ok && containsBytes(field.Type, visiting) {
+				return true
+			}
+		}
+		return false
+	}
+
+	for _, typeName := range sortedStructNames {
+		info := structInfos[typeName]
+		for i, field := range info.Fields {
+			if field.Type == "[]byte" && i != len(info.Fields)-1 {
+				return fmt.Errorf("[]byte not at end of struct %q", typeName)
+			}
+			if _, ok := structInfos[field.Type]; ok && containsBytes(field.Type, map[string]bool{}) {
+				return fmt.Errorf("nested []byte payload in struct %q field %q", typeName, field.Name)
+			}
+		}
+	}
+	return nil
 }
 
 var builtinTypesSize = map[string]uint64{
@@ -189,68 +226,49 @@ func genGetRequiredSize(buf *bytes.Buffer) error {
 	return nil
 }
 
-func genWrite2Writer(buf *bytes.Buffer) error {
+func genWriteAsWSMsg(buf *bytes.Buffer) error {
 	for _, typeName := range sortedStructNames {
 		info := structInfos[typeName]
 
-		fmt.Fprintf(buf, "func Write%sToWriter(d %s, w io.Writer) error {\n", typeName, typeName)
-		if !unsafeMode && info.BufSize > 0 {
-			fmt.Fprintf(buf, "var buf [%d]byte\n", info.BufSize)
-		}
-
-		var bufOffset uint64
-		writeFlushBuf := func() {
-			if unsafeMode || bufOffset == 0 || info.BufSize <= 0 {
-				return
-			}
-			fmt.Fprintf(buf, "if _, err := w.Write(buf[:%d]); err != nil {\n", bufOffset)
-			buf.WriteString("return err\n")
-			buf.WriteString("}\n")
-			bufOffset = 0
-		}
+		fmt.Fprintf(buf, "func append%s(d %s, scratch []byte) (out []byte, payload []byte, err error) {\n", typeName, typeName)
+		buf.WriteString("out = scratch\n")
 
 		for _, field := range info.Fields {
 			fmt.Fprintf(buf, "// %s %s\n", field.Name, field.Type)
 
 			if bs, ok := builtinTypesSize[field.Type]; bs != 0 && ok {
-				if unsafeMode {
-					fmt.Fprintf(buf, "if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.%s)), %d)); err != nil {\n", field.Name, bs)
-					buf.WriteString("return err\n")
-					buf.WriteString("}\n")
+				if bs == 1 {
+					fmt.Fprintf(buf, "out = append(out, byte(d.%s))\n", field.Name)
 				} else {
-					if bs == 1 {
-						fmt.Fprintf(buf, "buf[%d] = byte(d.%s)\n", bufOffset, field.Name)
-					} else {
-						fmt.Fprintf(buf, "binary.LittleEndian.PutUint%d(buf[%d:], uint%d(d.%s))\n", bs*8, bufOffset, bs*8, field.Name)
-					}
-					bufOffset += bs
+					fmt.Fprintf(buf, "out = binary.LittleEndian.AppendUint%d(out, uint%d(d.%s))\n", bs*8, bs*8, field.Name)
 				}
 			} else if field.Type == "string" {
-				writeFlushBuf()
-				fmt.Fprintf(buf, "if err := WriteStrToWriter(d.%s, w); err != nil {\n", field.Name)
-				buf.WriteString("return err\n")
-				buf.WriteString("}\n")
+				fmt.Fprintf(buf, "if len(d.%s) > 0xffff { return nil, nil, ErrStringTooLong }\n", field.Name)
+				fmt.Fprintf(buf, "out = binary.LittleEndian.AppendUint16(out, uint16(len(d.%s)))\n", field.Name)
+				fmt.Fprintf(buf, "out = append(out, d.%s...)\n", field.Name)
 			} else if field.Type == "[]byte" {
-				writeFlushBuf()
-				if unsafeMode {
-					fmt.Fprintf(buf, "if _, err := w.Write(d.%s); err != nil {\n", field.Name)
-				} else {
-					fmt.Fprintf(buf, "if _, err := w.Write(d.%s); err != nil {\n", field.Name)
-				}
-				buf.WriteString("return err\n")
-				buf.WriteString("}\n")
+				fmt.Fprintf(buf, "payload = d.%s\n", field.Name)
 			} else if _, ok := structInfos[field.Type]; ok {
-				writeFlushBuf()
-				fmt.Fprintf(buf, "if err := Write%sToWriter(d.%s, w); err != nil {\n", field.Type, field.Name)
-				buf.WriteString("return err\n")
-				buf.WriteString("}\n")
+				fmt.Fprintf(buf, "out, _, err = append%s(d.%s, out)\n", field.Type, field.Name)
+				buf.WriteString("if err != nil { return nil, nil, err }\n")
 			} else {
 				return fmt.Errorf("Unknown type: %s", field.Type)
 			}
 
 		}
-		writeFlushBuf()
-		buf.WriteString("return nil\n")
+		buf.WriteString("return out, payload, nil\n")
+		buf.WriteString("}\n\n")
+		fmt.Fprintf(buf, "func (d %s) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {\n", typeName)
+		fmt.Fprintf(buf, "out, payload, err := append%s(d, *scratch)\n", typeName)
+		buf.WriteString("if err != nil { return err }; *scratch = out\n")
+		buf.WriteString("if len(payload) != 0 { return w.WritePartsAndClose(out, payload) }; return w.WriteAndClose(out)\n")
+		buf.WriteString("}\n\n")
+		fmt.Fprintf(buf, "func (d %s) WriteToBuffer(buf *util.Buffer) error {\n", typeName)
+		fmt.Fprintf(buf, "if Get%sRequiredSize(d) > len(buf.Bytes)-buf.Written() { return io.ErrShortBuffer }\n", typeName)
+		buf.WriteString("start := buf.Written()\n")
+		fmt.Fprintf(buf, "out, payload, err := append%s(d, buf.Bytes[:start])\n", typeName)
+		buf.WriteString("if err != nil { return err }; buf.Grow(len(out) - start)\n")
+		buf.WriteString("if len(payload) == 0 { return nil }; _, err = buf.Write(payload); return err\n")
 		buf.WriteString("}\n\n")
 	}
 	return nil
@@ -469,16 +487,17 @@ func genHelper() error {
 	var buf bytes.Buffer
 	buf.WriteString("package " + packageName + "\n\n")
 
+	buf.WriteString(`import (
+	"encoding/binary"
+	"io"
+	"wsfs-core/internal/util"
+
+	"github.com/coder/websocket"
+)`)
 	if unsafeMode {
-		buf.WriteString(`import "unsafe"`)
-	} else {
-		buf.WriteString(`import "encoding/binary"`)
+		buf.WriteString(`
+import "unsafe"`)
 	}
-	buf.WriteString(`
-		import (
-			"io"
-		)
-	`)
 
 	if unsafeMode {
 		buf.WriteString(`
@@ -495,7 +514,7 @@ func genHelper() error {
 	if err != nil {
 		return err
 	}
-	err = genWrite2Writer(&buf)
+	err = genWriteAsWSMsg(&buf)
 	if err != nil {
 		return err
 	}

@@ -163,7 +163,7 @@ func (s *session) cmdOpen(clientMark uint8, req wsfsprotocol.CmdOpenStruct) {
 	} else {
 		wfd := s.newFD(sfd_t(sfd))
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.WriteRspOpenToWriter(wsfsprotocol.RspOpen{FD: wfd}, s.writer)
+			err = wsfsprotocol.RspOpen{FD: wfd}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
 		}
 	}
@@ -266,7 +266,7 @@ func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStru
 	if strings.HasPrefix(target, s.storage.Path) {
 		target = strings.TrimPrefix(target, s.storage.Path)
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.WriteRspReadLinkToWriter(wsfsprotocol.RspReadLink{TargetPath: target}, s.writer)
+			err = wsfsprotocol.RspReadLink{TargetPath: target}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
 		}
 	} else {
@@ -297,7 +297,7 @@ func (s *session) cmdSeek(clientMark uint8, req wsfsprotocol.CmdSeekStruct) {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 	} else {
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.WriteRspSeekToWriter(wsfsprotocol.RspSeek{Offset: uint64(offset)}, s.writer)
+			err = wsfsprotocol.RspSeek{Offset: uint64(offset)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
 		}
 	}
@@ -322,7 +322,7 @@ func (s *session) cmdWrite(clientMark uint8, req wsfsprotocol.CmdWriteStruct) {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 	} else {
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.WriteRspWriteToWriter(wsfsprotocol.RspWrite{Written: uint64(count)}, s.writer)
+			err = wsfsprotocol.RspWrite{Written: uint64(count)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
 		}
 	}
@@ -486,7 +486,7 @@ func (s *session) cmdFsStat(clientMark uint8, req wsfsprotocol.CmdFsStatStruct) 
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 	} else {
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.WriteRspFsStatToWriter(wsfsprotocol.RspFsStat{Total: total, Free: free, Available: avail}, s.writer)
+			err = wsfsprotocol.RspFsStat{Total: total, Free: free, Available: avail}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
 		}
 	}
@@ -559,7 +559,7 @@ func (s *session) cmdWriteAt(clientMark uint8, req wsfsprotocol.CmdWriteAtStruct
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 	} else {
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.WriteRspWriteAtToWriter(wsfsprotocol.RspWriteAt{Written: uint64(count)}, s.writer)
+			err = wsfsprotocol.RspWriteAt{Written: uint64(count)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
 		}
 	}
@@ -615,7 +615,7 @@ func (s *session) cmdCopyFileRange(clientMark uint8, req wsfsprotocol.CmdCopyFil
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 	} else {
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.WriteRspCopyFileRangeToWriter(wsfsprotocol.RspCopyFileRange{Copied: uint64(writed)}, s.writer)
+			err = wsfsprotocol.RspCopyFileRange{Copied: uint64(writed)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
 		}
 	}
@@ -736,7 +736,7 @@ func (s *session) cmdGetFileLock(clientMark uint8, req wsfsprotocol.CmdGetFileLo
 	}
 
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspGetFileLockToWriter(wsfsprotocol.RspGetFileLock{FileLock: outLock}, s.writer)
+		err = wsfsprotocol.RspGetFileLock{FileLock: outLock}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }

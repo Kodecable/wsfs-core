@@ -36,6 +36,11 @@ var (
 			return util.NewBuffer(maxFrameSize)
 		},
 	}
+	directReadSlotPool = sync.Pool{
+		New: func() any {
+			return &directReadSlot{done: make(chan struct{}, 1)}
+		},
+	}
 )
 
 type Session struct {
@@ -54,7 +59,8 @@ type Session struct {
 	activeReqs    int
 
 	conn      *websocket.Conn
-	writer    io.WriteCloser
+	writer    websocket.MessageWriter
+	writeBuf  []byte
 	writeLock sync.Mutex
 
 	connCtx       context.Context
@@ -62,9 +68,34 @@ type Session struct {
 	connErr       error
 	connErrLock   sync.Mutex
 
-	responses [256]chan *util.Buffer
-	lastMark  atomic.Uint32
-	marks     [256]sync.Mutex
+	// A mark remains locked from request creation until its final response has
+	// been handed to its owner. Normal requests use the fixed responses channel
+	// for that mark, so their caller consumes the final buffer and releases the
+	// mark. ErrorPartialResponse is not final and leaves the mark locked.
+	//
+	// Direct reads need neither a response buffer nor the mark after their final
+	// wire response. Their caller owns a request-private slot; the read loop
+	// removes it, releases the mark, and signals the slot. A later request may
+	// therefore reuse the mark without changing the old caller's result.
+	//
+	// The atomic pointers publish a slot from the request goroutine to the read
+	// loop. After a direct request is written, the read loop and its stopConn
+	// defer are the only paths that remove the slot, and those paths are
+	// serialized. Setup failure may race with connection shutdown, so it uses a
+	// single CompareAndSwap to determine whether the caller or stopConn owns
+	// cleanup. The caller returns the detached slot to directReadSlotPool only
+	// after receiving its signal.
+	responses       [256]chan *util.Buffer
+	directReadSlots [256]atomic.Pointer[directReadSlot]
+	lastMark        atomic.Uint32
+	marks           [256]sync.Mutex
+}
+
+type directReadSlot struct {
+	dest []byte
+	n    int
+	code uint8
+	done chan struct{}
 }
 
 func NewSession(reDial ReDialFunc, pingInterval time.Duration, allowedXAttrPrefix []string, autoXAttrAppend bool) (*Session, error) {
@@ -179,6 +210,7 @@ func (s *Session) pingLoop(conn *websocket.Conn, ctx context.Context) {
 		if s.connErrLock.TryLock() {
 			s.connErr = err
 		}
+		_ = conn.CloseNow()
 		s.connCtxCancel()
 		return
 	}
@@ -279,17 +311,104 @@ func (s *Session) notifyAllMarksWithDesc(desc string) {
 			s.marks[i].Unlock()
 			continue
 		}
+		if slot := s.directReadSlots[i].Load(); slot != nil {
+			s.finishDirectRead(uint8(i), slot, wsfsprotocol.ErrorIO)
+			continue
+		}
 
 		buf := bufPool.Get().(*util.Buffer)
 		buf.Reset()
 		buf.Write([]byte{uint8(i), wsfsprotocol.ErrorIO})
-		if err := wsfsprotocol.WriteRspErrorToWriter(wsfsprotocol.RspError{Desc: desc}, buf); err != nil {
+		if err := (wsfsprotocol.RspError{Desc: desc}).WriteToBuffer(buf); err != nil {
 			buf.Reset()
 			buf.Write([]byte{uint8(i), wsfsprotocol.ErrorIO})
-			_ = wsfsprotocol.WriteRspErrorToWriter(wsfsprotocol.RspError{Desc: "bad synthetic error response"}, buf)
+			_ = (wsfsprotocol.RspError{Desc: "bad synthetic error response"}).WriteToBuffer(buf)
 		}
 		s.responses[i] <- buf
 	}
+}
+
+func (s *Session) registerDirectRead(clientMark uint8, dest []byte) *directReadSlot {
+	slot := directReadSlotPool.Get().(*directReadSlot)
+	slot.dest = dest
+	slot.n = 0
+	slot.code = 0
+	s.directReadSlots[clientMark].Store(slot)
+	return slot
+}
+
+func putDirectReadSlot(slot *directReadSlot) {
+	slot.dest = nil
+	slot.n = 0
+	slot.code = 0
+	directReadSlotPool.Put(slot)
+}
+
+// cancelDirectReadSetup handles the only slot-removal race outside the read
+// loop: requireWrite may fail while its CloseNow concurrently starts stopConn.
+// A direct request has not been sent, so either path may finish the slot.
+func (s *Session) cancelDirectReadSetup(clientMark uint8, slot *directReadSlot) {
+	if s.directReadSlots[clientMark].CompareAndSwap(slot, nil) {
+		s.releaseClientMark(clientMark)
+	} else {
+		<-slot.done
+	}
+	putDirectReadSlot(slot)
+}
+
+func (s *Session) finishDirectRead(clientMark uint8, slot *directReadSlot, code uint8) {
+	slot.code = code
+	s.directReadSlots[clientMark].Store(nil)
+	s.releaseClientMark(clientMark)
+	slot.done <- struct{}{}
+}
+
+func (s *Session) readDirectResponse(clientMark uint8, code uint8, reader io.Reader) (bool, error) {
+	slot := s.directReadSlots[clientMark].Load()
+	if slot == nil {
+		return false, nil
+	}
+
+	// Every status other than ErrorPartialResponse completes the command,
+	// including ErrorOK and every protocol error.
+	if code != wsfsprotocol.ErrorOK && code != wsfsprotocol.ErrorPartialResponse {
+		_, err := io.Copy(io.Discard, reader)
+		if err != nil {
+			return true, err
+		}
+		s.finishDirectRead(clientMark, slot, code)
+		return true, nil
+	}
+
+	for {
+		if slot.n == len(slot.dest) {
+			var extra [1]byte
+			n, err := reader.Read(extra[:])
+			if n != 0 {
+				return true, errors.New("read response exceeds destination")
+			}
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return true, err
+			}
+			continue
+		}
+		n, err := reader.Read(slot.dest[slot.n:])
+		slot.n += n
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return true, err
+		}
+	}
+	if code == wsfsprotocol.ErrorPartialResponse {
+		return true, nil
+	}
+	s.finishDirectRead(clientMark, slot, code)
+	return true, nil
 }
 
 func (s *Session) requireWrite() (ok bool) {
@@ -300,34 +419,38 @@ func (s *Session) requireWrite() (ok bool) {
 		return false
 	}
 
-	var err error
-	s.writer, err = s.conn.Writer(s.connCtx, websocket.MessageBinary)
+	conn := s.conn
+	writer, err := conn.Writer(context.Background(), websocket.MessageBinary)
 	if err != nil {
 		if s.connErrLock.TryLock() {
 			s.connErr = err
 		}
 		s.conn = nil
+		_ = conn.CloseNow()
 		s.connCtxCancel()
 		s.writeLock.Unlock()
 		return false
 	}
-
+	s.writer = writer
 	return true
 }
 
 func (s *Session) writeDone(err error) {
-	if s.writer != nil {
-		closeErr := s.writer.Close()
-		if err == nil {
-			err = closeErr
-		}
-		s.writer = nil
+	w := s.writer
+	s.writer = nil
+	if err != nil && w != nil {
+		w.Abort()
 	}
+	s.writeBuf = s.writeBuf[:0]
 	if err != nil {
 		if s.connErrLock.TryLock() {
 			s.connErr = err
 		}
+		conn := s.conn
 		s.conn = nil
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
 		s.connCtxCancel()
 	}
 	s.writeLock.Unlock()
@@ -337,11 +460,7 @@ func (s *Session) beginRequest(clientMark uint8, cmd uint8) (ok bool) {
 	if !s.requireWrite() {
 		return false
 	}
-	_, err := s.writer.Write([]byte{clientMark, cmd})
-	if err != nil {
-		s.writeDone(err)
-		return false
-	}
+	s.writeBuf = append(s.writeBuf[:0], clientMark, cmd)
 	return true
 }
 
@@ -357,7 +476,7 @@ func (s *Session) readLoop(conn *websocket.Conn) {
 	}()
 
 	for {
-		msgType, reader, err := conn.Reader(s.connCtx)
+		msgType, reader, err := conn.Reader(context.Background())
 
 		if err != nil {
 			if s.connErrLock.TryLock() {
@@ -369,11 +488,9 @@ func (s *Session) readLoop(conn *websocket.Conn) {
 			log.Warn().Msg("Message type is not binary")
 		}
 
-		buf := bufPool.Get().(*util.Buffer)
-		buf.Reset()
-		_, err = io.Copy(buf, reader)
+		var header [2]byte
+		_, err = io.ReadFull(reader, header[:])
 		if err != nil {
-			bufPool.Put(buf)
 			log.Error().Err(err).Msg("Failed to read message")
 			if s.connErrLock.TryLock() {
 				s.connErr = err
@@ -381,14 +498,28 @@ func (s *Session) readLoop(conn *websocket.Conn) {
 			return
 		}
 
-		if buf.Written() < 2 {
-			bufPool.Put(buf)
-			log.Error().Msg("Bad message, too short")
+		clientMark := header[0]
+		if handled, readErr := s.readDirectResponse(clientMark, header[1], reader); handled {
+			if readErr != nil {
+				if s.connErrLock.TryLock() {
+					s.connErr = readErr
+				}
+				return
+			}
 			continue
 		}
-		//log.Debug().Uint8("Cm", buf.Bytes[0]).Uint8("Ec", buf.Bytes[1]).Msg("Recived response")
 
-		clientMark := buf.Bytes[0]
+		buf := bufPool.Get().(*util.Buffer)
+		buf.Reset()
+		_, _ = buf.Write(header[:])
+		_, err = io.Copy(buf, reader)
+		if err != nil {
+			bufPool.Put(buf)
+			if s.connErrLock.TryLock() {
+				s.connErr = err
+			}
+			return
+		}
 		s.responses[clientMark] <- buf
 	}
 }

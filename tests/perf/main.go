@@ -87,10 +87,20 @@ type transferResult struct {
 	StartedAt  time.Time        `json:"started_at"`
 	FinishedAt time.Time        `json:"finished_at"`
 	Artifacts  profileArtifacts `json:"artifacts"`
+	Memory     transferMemory   `json:"memory"`
 }
 
 type profileResult struct {
 	Requested string `json:"requested"`
+}
+
+type transferMemory struct {
+	Server processMemory `json:"server"`
+	Mount  processMemory `json:"mount"`
+}
+
+type processMemory struct {
+	VmHWMBytes uint64 `json:"vm_hwm_bytes,omitempty"`
 }
 
 type profileArtifacts struct {
@@ -279,15 +289,17 @@ func run(cfg config) (runErr error) {
 		profilers, profileErrors := startProfilers(cfg.profile, profileDir, filepath.Join(root, "logs"), mode, server.pid(), mount.pid())
 		artifacts.Errors = append(artifacts.Errors, profileErrors...)
 		samplesPath := filepath.Join(root, "snapshots", "fuse-"+mode+".jsonl")
-		stopSampling, sampleErr := startFuseSampling(samplesPath, res.Fuse.ConnectionID)
+		stopSampling, sampleErr := startFuseSampling(samplesPath, res.Fuse.ConnectionID, server.pid(), mount.pid())
 		if sampleErr != nil {
 			artifacts.Errors = append(artifacts.Errors, sampleErr.Error())
-		} else if res.Fuse.ConnectionID != 0 {
+		} else {
 			artifacts.FuseSamplesPath = filepath.ToSlash(filepath.Join("snapshots", "fuse-"+mode+".jsonl"))
 		}
 		runResult, err := transfer(cfg, root, mode, cfg.profile != profileNone)
 		stopSampling()
 		artifacts.Errors = append(artifacts.Errors, profilers.stop()...)
+		memory, memoryErrors := captureTransferMemory(server.pid(), mount.pid())
+		artifacts.Errors = append(artifacts.Errors, memoryErrors...)
 		if cfg.goPprof {
 			files, errors := capturePprofSnapshots(profileDir, artifacts.Directory, "after", pprofTargets)
 			artifacts.PprofFiles = append(artifacts.PprofFiles, files...)
@@ -298,6 +310,7 @@ func run(cfg config) (runErr error) {
 		}
 		runResult.Iteration = 1
 		runResult.Artifacts = artifacts
+		runResult.Memory = memory
 		res.Runs = append(res.Runs, runResult)
 		fmt.Printf("%s: %.2f MiB/s, %d bytes in %s\n", runResult.Mode, runResult.MiBPerS, runResult.Bytes, runResult.Elapsed)
 	}
@@ -764,10 +777,7 @@ func (p profilerSet) stop() []string {
 	return errs
 }
 
-func startFuseSampling(path string, connectionID uint64) (func(), error) {
-	if connectionID == 0 {
-		return func() {}, nil
-	}
+func startFuseSampling(path string, connectionID uint64, serverPID, mountPID int) (func(), error) {
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return func() {}, err
@@ -781,7 +791,7 @@ func startFuseSampling(path string, connectionID uint64) (func(), error) {
 		ticker := time.NewTicker(100 * time.Millisecond)
 		defer ticker.Stop()
 		for {
-			writeFuseSample(f, connectionID)
+			writeFuseSample(f, connectionID, serverPID, mountPID)
 			select {
 			case <-stop:
 				return
@@ -795,26 +805,88 @@ func startFuseSampling(path string, connectionID uint64) (func(), error) {
 	}, nil
 }
 
-func writeFuseSample(w io.Writer, id uint64) {
-	base := filepath.Join("/sys/fs/fuse/connections", strconv.FormatUint(id, 10))
-	sample := map[string]any{"time": time.Now().Format(time.RFC3339Nano), "connection_id": id}
-	for _, name := range []string{"waiting", "max_background", "congestion_threshold"} {
-		data, err := os.ReadFile(filepath.Join(base, name))
+func writeFuseSample(w io.Writer, id uint64, serverPID, mountPID int) {
+	sample := map[string]any{"time": time.Now().Format(time.RFC3339Nano)}
+	if id != 0 {
+		base := filepath.Join("/sys/fs/fuse/connections", strconv.FormatUint(id, 10))
+		sample["connection_id"] = id
+		for _, name := range []string{"waiting", "max_background", "congestion_threshold"} {
+			data, err := os.ReadFile(filepath.Join(base, name))
+			if err != nil {
+				sample[name+"_error"] = err.Error()
+				continue
+			}
+			value, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
+			if err != nil {
+				sample[name+"_error"] = err.Error()
+				continue
+			}
+			sample[name] = value
+		}
+	}
+	for _, process := range []struct {
+		name string
+		pid  int
+	}{{"server", serverPID}, {"mount", mountPID}} {
+		rss, err := readProcStatusKiB(process.pid, "VmRSS")
 		if err != nil {
-			sample[name+"_error"] = err.Error()
+			sample[process.name+"_rss_error"] = err.Error()
 			continue
 		}
-		value, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-		if err != nil {
-			sample[name+"_error"] = err.Error()
-			continue
-		}
-		sample[name] = value
+		sample[process.name+"_rss_bytes"] = rss * 1024
 	}
 	encoded, err := json.Marshal(sample)
 	if err == nil {
 		_, _ = fmt.Fprintln(w, string(encoded))
 	}
+}
+
+func captureTransferMemory(serverPID, mountPID int) (transferMemory, []string) {
+	var memory transferMemory
+	var errors []string
+	for _, process := range []struct {
+		name string
+		pid  int
+		dst  *processMemory
+	}{
+		{name: "server", pid: serverPID, dst: &memory.Server},
+		{name: "mount", pid: mountPID, dst: &memory.Mount},
+	} {
+		hwm, err := readProcStatusKiB(process.pid, "VmHWM")
+		if err != nil {
+			errors = append(errors, fmt.Sprintf("read %s VmHWM: %v", process.name, err))
+			continue
+		}
+		process.dst.VmHWMBytes = hwm * 1024
+	}
+	return memory, errors
+}
+
+func readProcStatusKiB(pid int, key string) (uint64, error) {
+	return readProcStatusKiBFrom("/proc", pid, key)
+}
+
+func readProcStatusKiBFrom(procRoot string, pid int, key string) (uint64, error) {
+	data, err := os.ReadFile(filepath.Join(procRoot, strconv.Itoa(pid), "status"))
+	if err != nil {
+		return 0, err
+	}
+	prefix := key + ":"
+	for _, line := range strings.Split(string(data), "\n") {
+		if !strings.HasPrefix(line, prefix) {
+			continue
+		}
+		fields := strings.Fields(line[len(prefix):])
+		if len(fields) != 2 || fields[1] != "kB" {
+			return 0, fmt.Errorf("invalid %s value %q", key, line)
+		}
+		value, err := strconv.ParseUint(fields[0], 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("parse %s value %q: %w", key, line, err)
+		}
+		return value, nil
+	}
+	return 0, fmt.Errorf("%s not found", key)
 }
 
 func parseModes(value string) ([]string, error) {

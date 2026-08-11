@@ -72,7 +72,7 @@ func (s *session) cmdOpen(clientMark uint8, req wsfsprotocol.CmdOpenStruct) {
 	}
 
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspOpenToWriter(wsfsprotocol.RspOpen{FD: s.newFD(sfd_t(sfd))}, s.writer)
+		err = wsfsprotocol.RspOpen{FD: s.newFD(sfd_t(sfd))}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }
@@ -159,7 +159,7 @@ func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStru
 	}
 
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspReadLinkToWriter(wsfsprotocol.RspReadLink{TargetPath: strings.TrimPrefix(target, s.storage.Path)}, s.writer)
+		err = wsfsprotocol.RspReadLink{TargetPath: strings.TrimPrefix(target, s.storage.Path)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }
@@ -183,7 +183,7 @@ func (s *session) cmdSeek(clientMark uint8, req wsfsprotocol.CmdSeekStruct) {
 		return
 	}
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspSeekToWriter(wsfsprotocol.RspSeek{Offset: uint64(offset)}, s.writer)
+		err = wsfsprotocol.RspSeek{Offset: uint64(offset)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }
@@ -200,7 +200,7 @@ func (s *session) cmdWrite(clientMark uint8, req wsfsprotocol.CmdWriteStruct) {
 		return
 	}
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspWriteToWriter(wsfsprotocol.RspWrite{Written: uint64(count)}, s.writer)
+		err = wsfsprotocol.RspWrite{Written: uint64(count)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }
@@ -345,7 +345,7 @@ func (s *session) cmdWriteAt(clientMark uint8, req wsfsprotocol.CmdWriteAtStruct
 		return
 	}
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspWriteAtToWriter(wsfsprotocol.RspWriteAt{Written: uint64(count)}, s.writer)
+		err = wsfsprotocol.RspWriteAt{Written: uint64(count)}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }
@@ -431,7 +431,7 @@ func (s *session) cmdFsStat(clientMark uint8, req wsfsprotocol.CmdFsStatStruct) 
 		return
 	}
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.WriteRspFsStatToWriter(wsfsprotocol.RspFsStat{Total: total, Free: free, Available: avail}, s.writer)
+		err = wsfsprotocol.RspFsStat{Total: total, Free: free, Available: avail}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }

@@ -42,11 +42,12 @@ func (s *Session) OpenWriteStream(fd uint32, offset uint64, first []byte) (*Writ
 		s.releaseClientMark(clientMark)
 		return nil, errWriteStreamIO
 	}
-	err := wsfsprotocol.WriteCmdWriteStreamOpenStructToWriter(wsfsprotocol.CmdWriteStreamOpenStruct{
+	err := wsfsprotocol.CmdWriteStreamOpenStruct{
 		FD:     fd,
 		Offset: offset,
 		Data:   firstChunk,
-	}, s.writer)
+	}.WriteAsWSMsg(
+		s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -78,10 +79,11 @@ func (ws *WriteStream) Write(data []byte) error {
 		if !ws.session.beginRequest(ws.clientMark, wsfsprotocol.CmdWriteStreamData) {
 			return errWriteStreamIO
 		}
-		err := wsfsprotocol.WriteCmdWriteStreamDataStructToWriter(wsfsprotocol.CmdWriteStreamDataStruct{
+		err := wsfsprotocol.CmdWriteStreamDataStruct{
 			Data:  chunk,
 			IsEnd: 0,
-		}, ws.session.writer)
+		}.WriteAsWSMsg(
+			ws.session.writer, &ws.session.writeBuf)
 		ws.session.writeDone(err)
 		if err != nil {
 			return errWriteStreamIO
@@ -116,10 +118,11 @@ func (ws *WriteStream) Close(last []byte) (written uint64, code uint8, desc stri
 		ws.session.releaseClientMark(ws.clientMark)
 		return 0, wsfsprotocol.ErrorUnknown, "session error mode"
 	}
-	err := wsfsprotocol.WriteCmdWriteStreamDataStructToWriter(wsfsprotocol.CmdWriteStreamDataStruct{
+	err := wsfsprotocol.CmdWriteStreamDataStruct{
 		Data:  last,
 		IsEnd: 1,
-	}, ws.session.writer)
+	}.WriteAsWSMsg(
+		ws.session.writer, &ws.session.writeBuf)
 	ws.session.writeDone(err)
 	if err != nil {
 		ws.session.releaseClientMark(ws.clientMark)

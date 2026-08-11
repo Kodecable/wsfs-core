@@ -3,10 +3,14 @@
 
 package wsfsprotocol
 
-import "unsafe"
 import (
+	"encoding/binary"
 	"io"
+	"wsfs-core/internal/util"
+
+	"github.com/coder/websocket"
 )
+import "unsafe"
 
 //Note: Unsafe mode assume that:
 // 1. target is native little-endian
@@ -322,720 +326,2701 @@ func GetTimespecRequiredSize(d Timespec) int {
 	return 16
 }
 
-func WriteCmdAllocateStructToWriter(d CmdAllocateStruct, w io.Writer) error {
+func appendCmdAllocateStruct(d CmdAllocateStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Flag uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Flag)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Flag))
 	// Offset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Offset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Offset))
 	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	return out, payload, nil
 }
 
-func WriteCmdCloneFileRangeStructToWriter(d CmdCloneFileRangeStruct, w io.Writer) error {
+func (d CmdAllocateStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdAllocateStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdAllocateStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdAllocateStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdAllocateStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdCloneFileRangeStruct(d CmdCloneFileRangeStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// SrcFD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.SrcFD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.SrcFD))
 	// DstFD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.DstFD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.DstFD))
 	// SrcOffset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.SrcOffset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.SrcOffset))
 	// DstOffset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.DstOffset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.DstOffset))
 	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	return out, payload, nil
 }
 
-func WriteCmdCloseStructToWriter(d CmdCloseStruct, w io.Writer) error {
+func (d CmdCloneFileRangeStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdCloneFileRangeStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdCloneFileRangeStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdCloneFileRangeStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdCloneFileRangeStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdCloseStruct(d CmdCloseStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
+	return out, payload, nil
 }
 
-func WriteCmdCopyFileRangeStructToWriter(d CmdCopyFileRangeStruct, w io.Writer) error {
+func (d CmdCloseStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdCloseStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdCloseStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdCloseStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdCloseStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdCopyFileRangeStruct(d CmdCopyFileRangeStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// SrcFD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.SrcFD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.SrcFD))
 	// DstFD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.DstFD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.DstFD))
 	// SrcOffset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.SrcOffset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.SrcOffset))
 	// DstOffset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.DstOffset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.DstOffset))
 	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	return out, payload, nil
 }
 
-func WriteCmdFsStatStructToWriter(d CmdFsStatStruct, w io.Writer) error {
+func (d CmdCopyFileRangeStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdCopyFileRangeStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdCopyFileRangeStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdCopyFileRangeStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdCopyFileRangeStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdFsStatStruct(d CmdFsStatStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
-		return err
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
+	return out, payload, nil
 }
 
-func WriteCmdGetAttrStructToWriter(d CmdGetAttrStruct, w io.Writer) error {
+func (d CmdFsStatStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdFsStatStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdFsStatStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdFsStatStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdFsStatStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdGetAttrStruct(d CmdGetAttrStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
-		return err
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
+	return out, payload, nil
 }
 
-func WriteCmdGetFileLockStructToWriter(d CmdGetFileLockStruct, w io.Writer) error {
+func (d CmdGetAttrStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdGetAttrStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdGetAttrStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdGetAttrStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdGetAttrStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdGetFileLockStruct(d CmdGetFileLockStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// FileLock FileLockInfo
-	if err := WriteFileLockInfoToWriter(d.FileLock, w); err != nil {
-		return err
+	out, _, err = appendFileLockInfo(d.FileLock, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return out, payload, nil
 }
 
-func WriteCmdGetXAttrStructToWriter(d CmdGetXAttrStruct, w io.Writer) error {
-	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
+func (d CmdGetFileLockStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdGetFileLockStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdGetFileLockStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdGetFileLockStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdGetFileLockStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdGetXAttrStruct(d CmdGetXAttrStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Path string
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
 	// Key string
-	if err := WriteStrToWriter(d.Key, w); err != nil {
-		return err
+	if len(d.Key) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Key)))
+	out = append(out, d.Key...)
 	// Mode uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Mode)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
+	return out, payload, nil
 }
 
-func WriteCmdLinkStructToWriter(d CmdLinkStruct, w io.Writer) error {
+func (d CmdGetXAttrStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdGetXAttrStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdGetXAttrStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdGetXAttrStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdGetXAttrStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdLinkStruct(d CmdLinkStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// TargetPath string
-	if err := WriteStrToWriter(d.TargetPath, w); err != nil {
-		return err
+	if len(d.TargetPath) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.TargetPath)))
+	out = append(out, d.TargetPath...)
 	// FilePath string
-	if err := WriteStrToWriter(d.FilePath, w); err != nil {
-		return err
+	if len(d.FilePath) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.FilePath)))
+	out = append(out, d.FilePath...)
+	return out, payload, nil
 }
 
-func WriteCmdListXAttrStructToWriter(d CmdListXAttrStruct, w io.Writer) error {
-	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
+func (d CmdLinkStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdLinkStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdLinkStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdLinkStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdLinkStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdListXAttrStruct(d CmdListXAttrStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Path string
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
 	// Mode uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Mode)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
+	return out, payload, nil
 }
 
-func WriteCmdMkdirStructToWriter(d CmdMkdirStruct, w io.Writer) error {
-	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
+func (d CmdListXAttrStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdListXAttrStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdListXAttrStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdListXAttrStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdListXAttrStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdMkdirStruct(d CmdMkdirStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Path string
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
 	// Mode uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Mode)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
+	return out, payload, nil
 }
 
-func WriteCmdOpenStructToWriter(d CmdOpenStruct, w io.Writer) error {
-	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
+func (d CmdMkdirStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdMkdirStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdMkdirStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdMkdirStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdMkdirStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdOpenStruct(d CmdOpenStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Path string
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
 	// OFlag uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.OFlag)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.OFlag))
 	// FMode uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FMode)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FMode))
+	return out, payload, nil
 }
 
-func WriteCmdReadAtStructToWriter(d CmdReadAtStruct, w io.Writer) error {
-	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
+func (d CmdOpenStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdOpenStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdOpenStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdOpenStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdOpenStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdReadAtStruct(d CmdReadAtStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// FD uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Offset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Offset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Offset))
 	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	return out, payload, nil
 }
 
-func WriteCmdReadDirPlusStructToWriter(d CmdReadDirPlusStruct, w io.Writer) error {
+func (d CmdReadAtStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdReadAtStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdReadAtStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdReadAtStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdReadAtStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdReadDirPlusStruct(d CmdReadDirPlusStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
-		return err
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
+	return out, payload, nil
 }
 
-func WriteCmdReadDirStructToWriter(d CmdReadDirStruct, w io.Writer) error {
+func (d CmdReadDirPlusStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdReadDirPlusStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdReadDirPlusStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdReadDirPlusStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdReadDirPlusStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdReadDirStruct(d CmdReadDirStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
-		return err
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
+	return out, payload, nil
 }
 
-func WriteCmdReadLinkStructToWriter(d CmdReadLinkStruct, w io.Writer) error {
+func (d CmdReadDirStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdReadDirStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdReadDirStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdReadDirStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdReadDirStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdReadLinkStruct(d CmdReadLinkStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
-		return err
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
+	return out, payload, nil
 }
 
-func WriteCmdReadStructToWriter(d CmdReadStruct, w io.Writer) error {
+func (d CmdReadLinkStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdReadLinkStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdReadLinkStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdReadLinkStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdReadLinkStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdReadStruct(d CmdReadStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	return out, payload, nil
 }
 
-func WriteCmdRemoveStructToWriter(d CmdRemoveStruct, w io.Writer) error {
-	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
+func (d CmdReadStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdReadStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteCmdRemoveXAttrStructToWriter(d CmdRemoveXAttrStruct, w io.Writer) error {
-	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
+func (d CmdReadStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdReadStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdReadStruct(d, buf.Bytes[:start])
+	if err != nil {
 		return err
 	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdRemoveStruct(d CmdRemoveStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Path string
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
+	return out, payload, nil
+}
+
+func (d CmdRemoveStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdRemoveStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdRemoveStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdRemoveStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdRemoveStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdRemoveXAttrStruct(d CmdRemoveXAttrStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Path string
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
 	// Key string
-	if err := WriteStrToWriter(d.Key, w); err != nil {
-		return err
+	if len(d.Key) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Key)))
+	out = append(out, d.Key...)
 	// Mode uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Mode)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
+	return out, payload, nil
 }
 
-func WriteCmdRenameStructToWriter(d CmdRenameStruct, w io.Writer) error {
+func (d CmdRemoveXAttrStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdRemoveXAttrStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdRemoveXAttrStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdRemoveXAttrStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdRemoveXAttrStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdRenameStruct(d CmdRenameStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// OldPath string
-	if err := WriteStrToWriter(d.OldPath, w); err != nil {
-		return err
+	if len(d.OldPath) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.OldPath)))
+	out = append(out, d.OldPath...)
 	// NewPath string
-	if err := WriteStrToWriter(d.NewPath, w); err != nil {
-		return err
+	if len(d.NewPath) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.NewPath)))
+	out = append(out, d.NewPath...)
 	// Flag uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Flag)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Flag))
+	return out, payload, nil
 }
 
-func WriteCmdRmDirStructToWriter(d CmdRmDirStruct, w io.Writer) error {
+func (d CmdRenameStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdRenameStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdRenameStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdRenameStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdRenameStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdRmDirStruct(d CmdRmDirStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
-		return err
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
+	return out, payload, nil
 }
 
-func WriteCmdSeekStructToWriter(d CmdSeekStruct, w io.Writer) error {
+func (d CmdRmDirStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdRmDirStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdRmDirStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdRmDirStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdRmDirStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSeekStruct(d CmdSeekStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Whence uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Whence)), 1)); err != nil {
-		return err
-	}
+	out = append(out, byte(d.Whence))
 	// Offset int64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Offset)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Offset))
+	return out, payload, nil
 }
 
-func WriteCmdSetAttrByFDStructToWriter(d CmdSetAttrByFDStruct, w io.Writer) error {
-	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
+func (d CmdSeekStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSeekStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdSeekStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSeekStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSeekStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSetAttrByFDStruct(d CmdSetAttrByFDStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// FD uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Flag uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Flag)), 1)); err != nil {
-		return err
-	}
+	out = append(out, byte(d.Flag))
 	// FI FileInfo
-	if err := WriteFileInfoToWriter(d.FI, w); err != nil {
-		return err
+	out, _, err = appendFileInfo(d.FI, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return out, payload, nil
 }
 
-func WriteCmdSetAttrStructToWriter(d CmdSetAttrStruct, w io.Writer) error {
-	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
+func (d CmdSetAttrByFDStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSetAttrByFDStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdSetAttrByFDStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSetAttrByFDStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSetAttrByFDStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSetAttrStruct(d CmdSetAttrStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Path string
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
 	// Flag uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Flag)), 1)); err != nil {
-		return err
-	}
+	out = append(out, byte(d.Flag))
 	// FI FileInfo
-	if err := WriteFileInfoToWriter(d.FI, w); err != nil {
-		return err
+	out, _, err = appendFileInfo(d.FI, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return out, payload, nil
 }
 
-func WriteCmdSetFileLockStructToWriter(d CmdSetFileLockStruct, w io.Writer) error {
+func (d CmdSetAttrStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSetAttrStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdSetAttrStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSetAttrStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSetAttrStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSetFileLockStruct(d CmdSetFileLockStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// FileLock FileLockInfo
-	if err := WriteFileLockInfoToWriter(d.FileLock, w); err != nil {
-		return err
+	out, _, err = appendFileLockInfo(d.FileLock, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return out, payload, nil
 }
 
-func WriteCmdSetFileLockWaitStructToWriter(d CmdSetFileLockWaitStruct, w io.Writer) error {
+func (d CmdSetFileLockStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSetFileLockStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdSetFileLockStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSetFileLockStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSetFileLockStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSetFileLockWaitStruct(d CmdSetFileLockWaitStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// FileLock FileLockInfo
-	if err := WriteFileLockInfoToWriter(d.FileLock, w); err != nil {
-		return err
+	out, _, err = appendFileLockInfo(d.FileLock, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return out, payload, nil
 }
 
-func WriteCmdSetXAttrStructToWriter(d CmdSetXAttrStruct, w io.Writer) error {
+func (d CmdSetFileLockWaitStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSetFileLockWaitStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdSetFileLockWaitStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSetFileLockWaitStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSetFileLockWaitStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSetXAttrStruct(d CmdSetXAttrStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Path string
-	if err := WriteStrToWriter(d.Path, w); err != nil {
-		return err
+	if len(d.Path) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Path)))
+	out = append(out, d.Path...)
 	// Flag uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Flag)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Flag))
 	// Key string
-	if err := WriteStrToWriter(d.Key, w); err != nil {
-		return err
+	if len(d.Key) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Key)))
+	out = append(out, d.Key...)
 	// Value []byte
-	if _, err := w.Write(d.Value); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Value
+	return out, payload, nil
 }
 
-func WriteCmdSymLinkStructToWriter(d CmdSymLinkStruct, w io.Writer) error {
-	// TargetPath string
-	if err := WriteStrToWriter(d.TargetPath, w); err != nil {
+func (d CmdSetXAttrStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSetXAttrStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdSetXAttrStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSetXAttrStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSetXAttrStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSymLinkStruct(d CmdSymLinkStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// TargetPath string
+	if len(d.TargetPath) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.TargetPath)))
+	out = append(out, d.TargetPath...)
 	// FilePath string
-	if err := WriteStrToWriter(d.FilePath, w); err != nil {
-		return err
+	if len(d.FilePath) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.FilePath)))
+	out = append(out, d.FilePath...)
+	return out, payload, nil
 }
 
-func WriteCmdSyncStructToWriter(d CmdSyncStruct, w io.Writer) error {
-	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
+func (d CmdSymLinkStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSymLinkStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteCmdWriteAtStructToWriter(d CmdWriteAtStruct, w io.Writer) error {
-	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
+func (d CmdSymLinkStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSymLinkStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSymLinkStruct(d, buf.Bytes[:start])
+	if err != nil {
 		return err
 	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdSyncStruct(d CmdSyncStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// FD uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
+	return out, payload, nil
+}
+
+func (d CmdSyncStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdSyncStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdSyncStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdSyncStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdSyncStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdWriteAtStruct(d CmdWriteAtStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// FD uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Offset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Offset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Offset))
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Data
+	return out, payload, nil
 }
 
-func WriteCmdWriteStreamDataStructToWriter(d CmdWriteStreamDataStruct, w io.Writer) error {
+func (d CmdWriteAtStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdWriteAtStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdWriteAtStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdWriteAtStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdWriteAtStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdWriteStreamDataStruct(d CmdWriteStreamDataStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// IsEnd uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.IsEnd)), 1)); err != nil {
-		return err
-	}
+	out = append(out, byte(d.IsEnd))
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Data
+	return out, payload, nil
 }
 
-func WriteCmdWriteStreamOpenStructToWriter(d CmdWriteStreamOpenStruct, w io.Writer) error {
-	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
+func (d CmdWriteStreamDataStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdWriteStreamDataStruct(d, *scratch)
+	if err != nil {
 		return err
 	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdWriteStreamDataStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdWriteStreamDataStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdWriteStreamDataStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdWriteStreamOpenStruct(d CmdWriteStreamOpenStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// FD uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Offset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Offset)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Offset))
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Data
+	return out, payload, nil
 }
 
-func WriteCmdWriteStructToWriter(d CmdWriteStruct, w io.Writer) error {
+func (d CmdWriteStreamOpenStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdWriteStreamOpenStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdWriteStreamOpenStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdWriteStreamOpenStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdWriteStreamOpenStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdWriteStruct(d CmdWriteStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Data
+	return out, payload, nil
 }
 
-func WriteDirentToWriter(d Dirent, w io.Writer) error {
+func (d CmdWriteStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdWriteStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdWriteStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdWriteStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdWriteStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendDirent(d Dirent, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Name string
-	if err := WriteStrToWriter(d.Name, w); err != nil {
-		return err
+	if len(d.Name) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Name)))
+	out = append(out, d.Name...)
 	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
 	// MTime Timespec
-	if err := WriteTimespecToWriter(d.MTime, w); err != nil {
-		return err
+	out, _, err = appendTimespec(d.MTime, out)
+	if err != nil {
+		return nil, nil, err
 	}
 	// Mode uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Mode)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
 	// Owner uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Owner)), 1)); err != nil {
-		return err
-	}
-	return nil
+	out = append(out, byte(d.Owner))
+	return out, payload, nil
 }
 
-func WriteFileInfoToWriter(d FileInfo, w io.Writer) error {
-	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
+func (d Dirent) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendDirent(d, *scratch)
+	if err != nil {
 		return err
 	}
-	// MTime Timespec
-	if err := WriteTimespecToWriter(d.MTime, w); err != nil {
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d Dirent) WriteToBuffer(buf *util.Buffer) error {
+	if GetDirentRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendDirent(d, buf.Bytes[:start])
+	if err != nil {
 		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendFileInfo(d FileInfo, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Size uint64
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	// MTime Timespec
+	out, _, err = appendTimespec(d.MTime, out)
+	if err != nil {
+		return nil, nil, err
 	}
 	// Mode uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Mode)), 4)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
 	// Owner uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Owner)), 1)); err != nil {
-		return err
-	}
-	return nil
+	out = append(out, byte(d.Owner))
+	return out, payload, nil
 }
 
-func WriteFileLockInfoToWriter(d FileLockInfo, w io.Writer) error {
+func (d FileInfo) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendFileInfo(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d FileInfo) WriteToBuffer(buf *util.Buffer) error {
+	if GetFileInfoRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendFileInfo(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendFileLockInfo(d FileLockInfo, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Type uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Type)), 1)); err != nil {
-		return err
-	}
+	out = append(out, byte(d.Type))
 	// Whence uint8
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Whence)), 1)); err != nil {
-		return err
-	}
+	out = append(out, byte(d.Whence))
 	// Start uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Start)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Start))
 	// Size uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Size)), 8)); err != nil {
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	return out, payload, nil
+}
+
+func (d FileLockInfo) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendFileLockInfo(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspAllocateToWriter(d RspAllocate, w io.Writer) error {
-	return nil
+func (d FileLockInfo) WriteToBuffer(buf *util.Buffer) error {
+	if GetFileLockInfoRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendFileLockInfo(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspCloneFileRangeToWriter(d RspCloneFileRange, w io.Writer) error {
-	return nil
+func appendRspAllocate(d RspAllocate, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
 }
 
-func WriteRspCloseToWriter(d RspClose, w io.Writer) error {
-	return nil
+func (d RspAllocate) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspAllocate(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspCopyFileRangeToWriter(d RspCopyFileRange, w io.Writer) error {
+func (d RspAllocate) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspAllocateRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspAllocate(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspCloneFileRange(d RspCloneFileRange, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspCloneFileRange) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspCloneFileRange(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspCloneFileRange) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspCloneFileRangeRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspCloneFileRange(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspClose(d RspClose, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspClose) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspClose(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspClose) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspCloseRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspClose(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspCopyFileRange(d RspCopyFileRange, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Copied uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Copied)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Copied))
+	return out, payload, nil
 }
 
-func WriteRspErrorToWriter(d RspError, w io.Writer) error {
+func (d RspCopyFileRange) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspCopyFileRange(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspCopyFileRange) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspCopyFileRangeRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspCopyFileRange(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspError(d RspError, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Desc string
-	if err := WriteStrToWriter(d.Desc, w); err != nil {
-		return err
+	if len(d.Desc) > 0xffff {
+		return nil, nil, ErrStringTooLong
 	}
-	return nil
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Desc)))
+	out = append(out, d.Desc...)
+	return out, payload, nil
 }
 
-func WriteRspFsStatToWriter(d RspFsStat, w io.Writer) error {
+func (d RspError) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspError(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspError) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspErrorRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspError(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspFsStat(d RspFsStat, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Total uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Total)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Total))
 	// Free uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Free)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Free))
 	// Available uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Available)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Available))
+	return out, payload, nil
 }
 
-func WriteRspGetAttrToWriter(d RspGetAttr, w io.Writer) error {
+func (d RspFsStat) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspFsStat(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspFsStat) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspFsStatRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspFsStat(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspGetAttr(d RspGetAttr, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FI FileInfo
-	if err := WriteFileInfoToWriter(d.FI, w); err != nil {
-		return err
+	out, _, err = appendFileInfo(d.FI, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return out, payload, nil
 }
 
-func WriteRspGetFileLockToWriter(d RspGetFileLock, w io.Writer) error {
+func (d RspGetAttr) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspGetAttr(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspGetAttr) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspGetAttrRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspGetAttr(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspGetFileLock(d RspGetFileLock, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FileLock FileLockInfo
-	if err := WriteFileLockInfoToWriter(d.FileLock, w); err != nil {
-		return err
+	out, _, err = appendFileLockInfo(d.FileLock, out)
+	if err != nil {
+		return nil, nil, err
 	}
-	return nil
+	return out, payload, nil
 }
 
-func WriteRspGetXAttrToWriter(d RspGetXAttr, w io.Writer) error {
+func (d RspGetFileLock) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspGetFileLock(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspGetFileLock) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspGetFileLockRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspGetFileLock(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspGetXAttr(d RspGetXAttr, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
+	payload = d.Data
+	return out, payload, nil
+}
+
+func (d RspGetXAttr) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspGetXAttr(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspLinkToWriter(d RspLink, w io.Writer) error {
-	return nil
+func (d RspGetXAttr) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspGetXAttrRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspGetXAttr(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspListXAttrToWriter(d RspListXAttr, w io.Writer) error {
+func appendRspLink(d RspLink, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspLink) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspLink(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspLink) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspLinkRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspLink(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspListXAttr(d RspListXAttr, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
+	payload = d.Data
+	return out, payload, nil
+}
+
+func (d RspListXAttr) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspListXAttr(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspMkdirToWriter(d RspMkdir, w io.Writer) error {
-	return nil
+func (d RspListXAttr) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspListXAttrRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspListXAttr(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspOpenToWriter(d RspOpen, w io.Writer) error {
+func appendRspMkdir(d RspMkdir, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspMkdir) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspMkdir(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspMkdir) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspMkdirRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspMkdir(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspOpen(d RspOpen, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// FD uint32
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.FD)), 4)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
+	return out, payload, nil
 }
 
-func WriteRspReadToWriter(d RspRead, w io.Writer) error {
+func (d RspOpen) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspOpen(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspOpen) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspOpenRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspOpen(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspRead(d RspRead, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Data
+	return out, payload, nil
 }
 
-func WriteRspReadAtToWriter(d RspReadAt, w io.Writer) error {
+func (d RspRead) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspRead(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspRead) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspReadRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspRead(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspReadAt(d RspReadAt, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Data
+	return out, payload, nil
 }
 
-func WriteRspReadDirToWriter(d RspReadDir, w io.Writer) error {
+func (d RspReadAt) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspReadAt(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspReadAt) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspReadAtRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspReadAt(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspReadDir(d RspReadDir, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Data []byte
-	if _, err := w.Write(d.Data); err != nil {
-		return err
-	}
-	return nil
+	payload = d.Data
+	return out, payload, nil
 }
 
-func WriteRspReadLinkToWriter(d RspReadLink, w io.Writer) error {
+func (d RspReadDir) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspReadDir(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspReadDir) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspReadDirRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspReadDir(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspReadLink(d RspReadLink, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// TargetPath string
-	if err := WriteStrToWriter(d.TargetPath, w); err != nil {
+	if len(d.TargetPath) > 0xffff {
+		return nil, nil, ErrStringTooLong
+	}
+	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.TargetPath)))
+	out = append(out, d.TargetPath...)
+	return out, payload, nil
+}
+
+func (d RspReadLink) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspReadLink(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspRemoveToWriter(d RspRemove, w io.Writer) error {
-	return nil
+func (d RspReadLink) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspReadLinkRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspReadLink(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspRemoveXAttrToWriter(d RspRemoveXAttr, w io.Writer) error {
-	return nil
+func appendRspRemove(d RspRemove, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
 }
 
-func WriteRspRenameToWriter(d RspRename, w io.Writer) error {
-	return nil
+func (d RspRemove) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspRemove(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspRmDirToWriter(d RspRmDir, w io.Writer) error {
-	return nil
+func (d RspRemove) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspRemoveRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspRemove(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspSeekToWriter(d RspSeek, w io.Writer) error {
+func appendRspRemoveXAttr(d RspRemoveXAttr, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspRemoveXAttr) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspRemoveXAttr(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspRemoveXAttr) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspRemoveXAttrRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspRemoveXAttr(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspRename(d RspRename, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspRename) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspRename(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspRename) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspRenameRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspRename(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspRmDir(d RspRmDir, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspRmDir) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspRmDir(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspRmDir) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspRmDirRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspRmDir(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspSeek(d RspSeek, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Offset uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Offset)), 8)); err != nil {
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Offset))
+	return out, payload, nil
+}
+
+func (d RspSeek) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSeek(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspSetAttrToWriter(d RspSetAttr, w io.Writer) error {
-	return nil
+func (d RspSeek) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSeekRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSeek(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspSetAttrByFDToWriter(d RspSetAttrByFD, w io.Writer) error {
-	return nil
+func appendRspSetAttr(d RspSetAttr, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
 }
 
-func WriteRspSetFileLockToWriter(d RspSetFileLock, w io.Writer) error {
-	return nil
+func (d RspSetAttr) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSetAttr(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspSetFileLockWaitToWriter(d RspSetFileLockWait, w io.Writer) error {
-	return nil
+func (d RspSetAttr) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSetAttrRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSetAttr(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspSetXAttrToWriter(d RspSetXAttr, w io.Writer) error {
-	return nil
+func appendRspSetAttrByFD(d RspSetAttrByFD, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
 }
 
-func WriteRspSymLinkToWriter(d RspSymLink, w io.Writer) error {
-	return nil
+func (d RspSetAttrByFD) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSetAttrByFD(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
 }
 
-func WriteRspSyncToWriter(d RspSync, w io.Writer) error {
-	return nil
+func (d RspSetAttrByFD) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSetAttrByFDRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSetAttrByFD(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
-func WriteRspWriteToWriter(d RspWrite, w io.Writer) error {
+func appendRspSetFileLock(d RspSetFileLock, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspSetFileLock) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSetFileLock(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspSetFileLock) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSetFileLockRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSetFileLock(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspSetFileLockWait(d RspSetFileLockWait, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspSetFileLockWait) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSetFileLockWait(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspSetFileLockWait) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSetFileLockWaitRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSetFileLockWait(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspSetXAttr(d RspSetXAttr, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspSetXAttr) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSetXAttr(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspSetXAttr) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSetXAttrRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSetXAttr(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspSymLink(d RspSymLink, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspSymLink) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSymLink(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspSymLink) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSymLinkRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSymLink(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspSync(d RspSync, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspSync) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspSync(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspSync) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspSyncRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspSync(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspWrite(d RspWrite, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Written uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Written)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Written))
+	return out, payload, nil
 }
 
-func WriteRspWriteAtToWriter(d RspWriteAt, w io.Writer) error {
+func (d RspWrite) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspWrite(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspWrite) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspWriteRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspWrite(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspWriteAt(d RspWriteAt, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Written uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Written)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Written))
+	return out, payload, nil
 }
 
-func WriteRspWriteStreamCloseToWriter(d RspWriteStreamClose, w io.Writer) error {
+func (d RspWriteAt) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspWriteAt(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspWriteAt) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspWriteAtRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspWriteAt(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspWriteStreamClose(d RspWriteStreamClose, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Written uint64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Written)), 8)); err != nil {
-		return err
-	}
-	return nil
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Written))
+	return out, payload, nil
 }
 
-func WriteTimespecToWriter(d Timespec, w io.Writer) error {
+func (d RspWriteStreamClose) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspWriteStreamClose(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspWriteStreamClose) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspWriteStreamCloseRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspWriteStreamClose(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendTimespec(d Timespec, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
 	// Seconds int64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Seconds)), 8)); err != nil {
-		return err
-	}
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Seconds))
 	// Nanoseconds int64
-	if _, err := w.Write(unsafe.Slice((*byte)(unsafe.Pointer(&d.Nanoseconds)), 8)); err != nil {
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Nanoseconds))
+	return out, payload, nil
+}
+
+func (d Timespec) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendTimespec(d, *scratch)
+	if err != nil {
 		return err
 	}
-	return nil
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d Timespec) WriteToBuffer(buf *util.Buffer) error {
+	if GetTimespecRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendTimespec(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
 func ReadCmdAllocateStructFromReader(d *CmdAllocateStruct, r io.Reader) error {

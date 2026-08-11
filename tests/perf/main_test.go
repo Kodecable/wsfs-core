@@ -2,7 +2,11 @@
 
 package main
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
 
 func TestParseBytes(t *testing.T) {
 	tests := []struct {
@@ -39,5 +43,30 @@ func TestParseModes(t *testing.T) {
 	}
 	if _, err := parseModes("upload,random"); err == nil {
 		t.Fatal("parseModes accepted unsupported mode")
+	}
+}
+
+func TestReadProcStatusKiB(t *testing.T) {
+	root := t.TempDir()
+	pid := 123
+	procDir := filepath.Join(root, "123")
+	if err := os.MkdirAll(procDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	status := "Name:\twsfs\nVmRSS:\t   123 kB\nVmHWM:\t456 kB\n"
+	if err := os.WriteFile(filepath.Join(procDir, "status"), []byte(status), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got, err := readProcStatusKiBFrom(root, pid, "VmRSS")
+	if err != nil || got != 123 {
+		t.Fatalf("VmRSS = %d, %v; want 123, nil", got, err)
+	}
+	got, err = readProcStatusKiBFrom(root, pid, "VmHWM")
+	if err != nil || got != 456 {
+		t.Fatalf("VmHWM = %d, %v; want 456, nil", got, err)
+	}
+	if _, err := readProcStatusKiBFrom(root, pid, "VmSize"); err == nil {
+		t.Fatal("missing status key unexpectedly succeeded")
 	}
 }

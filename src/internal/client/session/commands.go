@@ -302,7 +302,7 @@ func (s *Session) CmdReadDirPlus(path string) (list []DirItem, code uint8) {
 		s.releaseClientMark(clientMark)
 		return nil, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdReadDirPlusStructToWriter(wsfsprotocol.CmdReadDirPlusStruct{Path: path}, s.writer)
+	err := wsfsprotocol.CmdReadDirPlusStruct{Path: path}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -328,7 +328,7 @@ func (s *Session) CmdOpen(path string, oflag uint32, fmode uint32) (uint32, uint
 		s.releaseClientMark(clientMark)
 		return 0, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdOpenStructToWriter(wsfsprotocol.CmdOpenStruct{Path: path, OFlag: oflag, FMode: fmode}, s.writer)
+	err := wsfsprotocol.CmdOpenStruct{Path: path, OFlag: oflag, FMode: fmode}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -364,7 +364,7 @@ func (s *Session) CmdClose(fd uint32) uint8 {
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdCloseStructToWriter(wsfsprotocol.CmdCloseStruct{FD: fd}, s.writer)
+	err := wsfsprotocol.CmdCloseStruct{FD: fd}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -384,32 +384,22 @@ func (s *Session) CmdRead(fd uint32, dest []byte) (uint64, uint8) {
 		return 0, wsfsprotocol.ErrorIO
 	}
 
+	slot := s.registerDirectRead(clientMark, dest)
 	if !s.beginRequest(clientMark, wsfsprotocol.CmdRead) {
-		s.releaseClientMark(clientMark)
+		s.cancelDirectReadSetup(clientMark, slot)
 		return 0, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdReadStructToWriter(wsfsprotocol.CmdReadStruct{FD: fd, Size: uint64(len(dest))}, s.writer)
+	err := wsfsprotocol.CmdReadStruct{FD: fd, Size: uint64(len(dest))}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
-		s.releaseClientMark(clientMark)
+		<-slot.done
+		putDirectReadSlot(slot)
 		return 0, wsfsprotocol.ErrorIO
 	}
-
-	var off int
-	for {
-		rsp := <-s.responses[clientMark]
-		code := rsp.Bytes[1]
-		data := rsp.Bytes[2:rsp.Written()]
-		copy(dest[off:], data)
-		bufPool.Put(rsp)
-
-		if code == wsfsprotocol.ErrorPartialResponse {
-			off += len(data)
-			continue
-		}
-		s.releaseClientMark(clientMark)
-		return uint64(off + len(data)), code
-	}
+	<-slot.done
+	n, code := uint64(slot.n), slot.code
+	putDirectReadSlot(slot)
+	return n, code
 }
 
 func (s *Session) CmdReadDir(path string) (list []DirItem, code uint8) {
@@ -422,7 +412,7 @@ func (s *Session) CmdReadDir(path string) (list []DirItem, code uint8) {
 		s.releaseClientMark(clientMark)
 		return nil, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdReadDirStructToWriter(wsfsprotocol.CmdReadDirStruct{Path: path}, s.writer)
+	err := wsfsprotocol.CmdReadDirStruct{Path: path}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -469,7 +459,7 @@ func (s *Session) CmdReadLink(lpath string) (tpath string, code uint8) {
 		s.releaseClientMark(clientMark)
 		return "", wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdReadLinkStructToWriter(wsfsprotocol.CmdReadLinkStruct{Path: lpath}, s.writer)
+	err := wsfsprotocol.CmdReadLinkStruct{Path: lpath}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -506,7 +496,7 @@ func (s *Session) CmdWrite(fd uint32, data []byte) (written uint64, code uint8) 
 			s.releaseClientMark(clientMark)
 			return 0, wsfsprotocol.ErrorIO
 		}
-		err := wsfsprotocol.WriteCmdWriteStructToWriter(wsfsprotocol.CmdWriteStruct{FD: fd, Data: data}, s.writer)
+		err := wsfsprotocol.CmdWriteStruct{FD: fd, Data: data}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 		if err != nil {
 			s.releaseClientMark(clientMark)
@@ -568,7 +558,7 @@ func (s *Session) CmdSeek(fd uint32, whence uint8, off int64) (pos uint64, code 
 		s.releaseClientMark(clientMark)
 		return
 	}
-	err := wsfsprotocol.WriteCmdSeekStructToWriter(wsfsprotocol.CmdSeekStruct{FD: fd, Whence: whence, Offset: off}, s.writer)
+	err := wsfsprotocol.CmdSeekStruct{FD: fd, Whence: whence, Offset: off}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -604,7 +594,7 @@ func (s *Session) CmdAllocate(fd uint32, flag uint32, off uint64, size uint64) u
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdAllocateStructToWriter(wsfsprotocol.CmdAllocateStruct{FD: fd, Flag: flag, Offset: off, Size: size}, s.writer)
+	err := wsfsprotocol.CmdAllocateStruct{FD: fd, Flag: flag, Offset: off, Size: size}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -628,7 +618,7 @@ func (s *Session) CmdGetAttr(fpath string) (fi wsfsprotocol.FileInfo, code uint8
 		s.releaseClientMark(clientMark)
 		return
 	}
-	err := wsfsprotocol.WriteCmdGetAttrStructToWriter(wsfsprotocol.CmdGetAttrStruct{Path: fpath}, s.writer)
+	err := wsfsprotocol.CmdGetAttrStruct{Path: fpath}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -664,7 +654,7 @@ func (s *Session) CmdSetAttr(fpath string, flag uint8, fi wsfsprotocol.FileInfo)
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdSetAttrStructToWriter(wsfsprotocol.CmdSetAttrStruct{Path: fpath, Flag: flag, FI: fi}, s.writer)
+	err := wsfsprotocol.CmdSetAttrStruct{Path: fpath, Flag: flag, FI: fi}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -688,7 +678,7 @@ func (s *Session) CmdSync(fd uint32) (code uint8) {
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdSyncStructToWriter(wsfsprotocol.CmdSyncStruct{FD: fd}, s.writer)
+	err := wsfsprotocol.CmdSyncStruct{FD: fd}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -712,7 +702,7 @@ func (s *Session) CmdMkdir(fpath string, mode uint32) (code uint8) {
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdMkdirStructToWriter(wsfsprotocol.CmdMkdirStruct{Path: fpath, Mode: mode}, s.writer)
+	err := wsfsprotocol.CmdMkdirStruct{Path: fpath, Mode: mode}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -736,7 +726,7 @@ func (s *Session) CmdSymLink(target string, fpath string) (code uint8) {
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdSymLinkStructToWriter(wsfsprotocol.CmdSymLinkStruct{TargetPath: target, FilePath: fpath}, s.writer)
+	err := wsfsprotocol.CmdSymLinkStruct{TargetPath: target, FilePath: fpath}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -760,7 +750,7 @@ func (s *Session) CmdRemove(fpath string) (code uint8) {
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdRemoveStructToWriter(wsfsprotocol.CmdRemoveStruct{Path: fpath}, s.writer)
+	err := wsfsprotocol.CmdRemoveStruct{Path: fpath}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -784,7 +774,7 @@ func (s *Session) CmdRmDir(fpath string) (code uint8) {
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdRmDirStructToWriter(wsfsprotocol.CmdRmDirStruct{Path: fpath}, s.writer)
+	err := wsfsprotocol.CmdRmDirStruct{Path: fpath}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -808,7 +798,7 @@ func (s *Session) CmdFsStat(fpath string) (fsi wsfsprotocol.RspFsStat, code uint
 		s.releaseClientMark(clientMark)
 		return
 	}
-	err := wsfsprotocol.WriteCmdFsStatStructToWriter(wsfsprotocol.CmdFsStatStruct{Path: fpath}, s.writer)
+	err := wsfsprotocol.CmdFsStatStruct{Path: fpath}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -839,32 +829,22 @@ func (s *Session) CmdReadAt(fd uint32, offset uint64, dest []byte) (uint64, uint
 		return 0, wsfsprotocol.ErrorIO
 	}
 
+	slot := s.registerDirectRead(clientMark, dest)
 	if !s.beginRequest(clientMark, wsfsprotocol.CmdReadAt) {
-		s.releaseClientMark(clientMark)
+		s.cancelDirectReadSetup(clientMark, slot)
 		return 0, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdReadAtStructToWriter(wsfsprotocol.CmdReadAtStruct{FD: fd, Offset: offset, Size: uint64(len(dest))}, s.writer)
+	err := wsfsprotocol.CmdReadAtStruct{FD: fd, Offset: offset, Size: uint64(len(dest))}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
-		s.releaseClientMark(clientMark)
+		<-slot.done
+		putDirectReadSlot(slot)
 		return 0, wsfsprotocol.ErrorIO
 	}
-
-	var off int
-	for {
-		rsp := <-s.responses[clientMark]
-		code := rsp.Bytes[1]
-		data := rsp.Bytes[2:rsp.Written()]
-		copy(dest[off:], data)
-		bufPool.Put(rsp)
-
-		if code == wsfsprotocol.ErrorPartialResponse {
-			off += len(data)
-			continue
-		}
-		s.releaseClientMark(clientMark)
-		return uint64(off + len(data)), code
-	}
+	<-slot.done
+	n, code := uint64(slot.n), slot.code
+	putDirectReadSlot(slot)
+	return n, code
 }
 
 const maxWriteAtPayload int = maxFrameSize - 14 // header(2) + FD(4) + Offset(8)
@@ -880,7 +860,7 @@ func (s *Session) CmdWriteAt(fd uint32, offset uint64, data []byte) (written uin
 			s.releaseClientMark(clientMark)
 			return 0, wsfsprotocol.ErrorIO
 		}
-		err := wsfsprotocol.WriteCmdWriteAtStructToWriter(wsfsprotocol.CmdWriteAtStruct{FD: fd, Offset: offset, Data: data}, s.writer)
+		err := wsfsprotocol.CmdWriteAtStruct{FD: fd, Offset: offset, Data: data}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 		if err != nil {
 			s.releaseClientMark(clientMark)
@@ -933,7 +913,7 @@ func (s *Session) CmdRename(old string, new string, mode uint32) (code uint8) {
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdRenameStructToWriter(wsfsprotocol.CmdRenameStruct{OldPath: old, NewPath: new, Flag: mode}, s.writer)
+	err := wsfsprotocol.CmdRenameStruct{OldPath: old, NewPath: new, Flag: mode}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -976,9 +956,10 @@ func (s *Session) cmdCopyFileRangeOnce(wfd1 uint32, wfd2 uint32, off1 uint64, of
 		s.releaseClientMark(clientMark)
 		return
 	}
-	err := wsfsprotocol.WriteCmdCopyFileRangeStructToWriter(wsfsprotocol.CmdCopyFileRangeStruct{
+	err := wsfsprotocol.CmdCopyFileRangeStruct{
 		SrcFD: wfd1, DstFD: wfd2, SrcOffset: off1, DstOffset: off2, Size: size,
-	}, s.writer)
+	}.WriteAsWSMsg(
+		s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -1014,9 +995,10 @@ func (s *Session) CmdCloneFileRange(wfd1 uint32, wfd2 uint32, off1 uint64, off2 
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdCloneFileRangeStructToWriter(wsfsprotocol.CmdCloneFileRangeStruct{
+	err := wsfsprotocol.CmdCloneFileRangeStruct{
 		SrcFD: wfd1, DstFD: wfd2, SrcOffset: off1, DstOffset: off2, Size: size,
-	}, s.writer)
+	}.WriteAsWSMsg(
+		s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -1040,7 +1022,7 @@ func (s *Session) CmdGetFileLock(fd uint32, fileLock wsfsprotocol.FileLockInfo) 
 		s.releaseClientMark(clientMark)
 		return out, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdGetFileLockStructToWriter(wsfsprotocol.CmdGetFileLockStruct{FD: fd, FileLock: fileLock}, s.writer)
+	err := wsfsprotocol.CmdGetFileLockStruct{FD: fd, FileLock: fileLock}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -1075,7 +1057,7 @@ func (s *Session) CmdSetFileLock(fd uint32, fileLock wsfsprotocol.FileLockInfo) 
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdSetFileLockStructToWriter(wsfsprotocol.CmdSetFileLockStruct{FD: fd, FileLock: fileLock}, s.writer)
+	err := wsfsprotocol.CmdSetFileLockStruct{FD: fd, FileLock: fileLock}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -1099,7 +1081,7 @@ func (s *Session) CmdSetFileLockWait(fd uint32, fileLock wsfsprotocol.FileLockIn
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdSetFileLockWaitStructToWriter(wsfsprotocol.CmdSetFileLockWaitStruct{FD: fd, FileLock: fileLock}, s.writer)
+	err := wsfsprotocol.CmdSetFileLockWaitStruct{FD: fd, FileLock: fileLock}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -1123,7 +1105,7 @@ func (s *Session) CmdSetAttrByFD(wfd uint32, flag uint8, fi wsfsprotocol.FileInf
 		s.releaseClientMark(clientMark)
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdSetAttrByFDStructToWriter(wsfsprotocol.CmdSetAttrByFDStruct{FD: wfd, Flag: flag, FI: fi}, s.writer)
+	err := wsfsprotocol.CmdSetAttrByFDStruct{FD: wfd, Flag: flag, FI: fi}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		s.releaseClientMark(clientMark)
@@ -1182,7 +1164,7 @@ func (s *Session) CmdGetXAttr(path string, key string, mode uint32) ([]byte, uin
 	if !s.beginRequest(clientMark, wsfsprotocol.CmdGetXAttr) {
 		return nil, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdGetXAttrStructToWriter(wsfsprotocol.CmdGetXAttrStruct{Path: path, Key: key, Mode: mode}, s.writer)
+	err := wsfsprotocol.CmdGetXAttrStruct{Path: path, Key: key, Mode: mode}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		return nil, wsfsprotocol.ErrorIO
@@ -1203,7 +1185,7 @@ func (s *Session) CmdListXAttr(path string, mode uint32) ([]byte, uint8) {
 	if !s.beginRequest(clientMark, wsfsprotocol.CmdListXAttr) {
 		return nil, wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdListXAttrStructToWriter(wsfsprotocol.CmdListXAttrStruct{Path: path, Mode: mode}, s.writer)
+	err := wsfsprotocol.CmdListXAttrStruct{Path: path, Mode: mode}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		return nil, wsfsprotocol.ErrorIO
@@ -1232,7 +1214,7 @@ func (s *Session) CmdRemoveXAttr(path string, key string, mode uint32) uint8 {
 	if !s.beginRequest(clientMark, wsfsprotocol.CmdRemoveXAttr) {
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdRemoveXAttrStructToWriter(wsfsprotocol.CmdRemoveXAttrStruct{Path: path, Key: key, Mode: mode}, s.writer)
+	err := wsfsprotocol.CmdRemoveXAttrStruct{Path: path, Key: key, Mode: mode}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		return wsfsprotocol.ErrorIO
@@ -1253,7 +1235,7 @@ func (s *Session) sendSetXAttr(path string, key string, value []byte, mode uint3
 	if !s.beginRequest(clientMark, wsfsprotocol.CmdSetXAttr) {
 		return wsfsprotocol.ErrorIO
 	}
-	err := wsfsprotocol.WriteCmdSetXAttrStructToWriter(wsfsprotocol.CmdSetXAttrStruct{Path: path, Flag: mode, Key: key, Value: value}, s.writer)
+	err := wsfsprotocol.CmdSetXAttrStruct{Path: path, Flag: mode, Key: key, Value: value}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 	if err != nil {
 		return wsfsprotocol.ErrorIO

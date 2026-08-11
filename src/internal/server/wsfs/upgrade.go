@@ -7,13 +7,16 @@ import (
 	"github.com/coder/websocket"
 )
 
+const (
+	websocketReadBufferSize  = 1024
+	websocketWriteBufferSize = 16 * 1024
+)
+
 func (h *Handler) upgrade(rsp http.ResponseWriter, req *http.Request, resumeId string) (*websocket.Conn, error) {
 	if len(resumeId) != 0 {
 		rsp.Header().Set("X-Wsfs-Resume", resumeId)
 	}
-	conn, err := websocket.Accept(rsp, req, &websocket.AcceptOptions{
-		Subprotocols: []string{wsfsprotocol.WSSubprotocol},
-	})
+	conn, err := websocket.Accept(rsp, req, websocketAcceptOptions())
 	if err != nil {
 		return nil, err
 	}

@@ -3,7 +3,6 @@ package wsfs
 import (
 	"context"
 	"errors"
-	"io"
 	"sync"
 	"sync/atomic"
 	"wsfs-core/internal/server/storage"
@@ -40,7 +39,8 @@ type session struct {
 	// read caller take another copy of conn to make sure independent
 	// so writeLock's holder can set conn to nil to stop incoming write
 	conn      *websocket.Conn
-	writer    io.WriteCloser
+	writer    websocket.MessageWriter
+	writeBuf  []byte
 	writeLock sync.Mutex
 
 	remoteAddr string
@@ -227,7 +227,7 @@ func (s *session) readLoop(conn *websocket.Conn) {
 	}()
 
 	for {
-		msgType, reader, err := conn.Reader(s.connCtx)
+		msgType, reader, err := conn.Reader(context.Background())
 
 		if err != nil {
 			if s.connErrLock.TryLock() {
@@ -250,41 +250,44 @@ func (s *session) readLoop(conn *websocket.Conn) {
 }
 
 func (s *session) requireWrite() (ok bool) {
-	var err error
-
 	s.writeLock.Lock()
 	if s.conn == nil {
 		s.writeLock.Unlock()
 		return false
 	}
 
-	s.writer, err = s.conn.Writer(s.connCtx, websocket.MessageBinary)
-
+	conn := s.conn
+	writer, err := conn.Writer(context.Background(), websocket.MessageBinary)
 	if err != nil {
 		if s.connErrLock.TryLock() {
 			s.connErr = err
 		}
 		s.conn = nil
+		_ = conn.CloseNow()
 		s.connCtxCancel()
 		s.writeLock.Unlock()
 		return false
 	}
+	s.writer = writer
 	return true
 }
 
 func (s *session) writeDone(err error) {
-	if s.writer != nil {
-		closeErr := s.writer.Close()
-		if err == nil {
-			err = closeErr
-		}
-		s.writer = nil
+	w := s.writer
+	s.writer = nil
+	if err != nil && w != nil {
+		w.Abort()
 	}
+	s.writeBuf = s.writeBuf[:0]
 	if err != nil {
 		if s.connErrLock.TryLock() {
 			s.connErr = err
 		}
+		conn := s.conn
 		s.conn = nil
+		if conn != nil {
+			_ = conn.CloseNow()
+		}
 		s.connCtxCancel()
 	}
 	s.writeLock.Unlock()
@@ -294,7 +297,7 @@ func (s *session) write(d []byte) {
 	if !s.requireWrite() {
 		return
 	}
-	_, err := s.writer.Write(d)
+	err := s.writer.WriteAndClose(d)
 	s.writeDone(err)
 }
 
@@ -302,17 +305,14 @@ func (s *session) beginRsp(clientMark uint8, ec uint8) bool {
 	if !s.requireWrite() {
 		return false
 	}
-	_, err := s.writer.Write([]byte{clientMark, ec})
-	if err != nil {
-		s.writeDone(err)
-		return false
-	}
+	s.writeBuf = append(s.writeBuf[:0], clientMark, ec)
 	return true
 }
 
 func (s *session) writeRspOK(clientMark uint8) {
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		s.writeDone(nil)
+		err := s.writer.WriteAndClose(s.writeBuf)
+		s.writeDone(err)
 	}
 }
 
@@ -323,6 +323,6 @@ func (s *session) writeRspError(clientMark uint8, ec uint8, desc string) {
 	if len(desc) > wsfsprotocol.MaxErrorDescLength {
 		desc = desc[:wsfsprotocol.MaxErrorDescLength]
 	}
-	err := wsfsprotocol.WriteRspErrorToWriter(wsfsprotocol.RspError{Desc: desc}, s.writer)
+	err := wsfsprotocol.RspError{Desc: desc}.WriteAsWSMsg(s.writer, &s.writeBuf)
 	s.writeDone(err)
 }
