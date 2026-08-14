@@ -70,3 +70,76 @@ func TestReadProcStatusKiB(t *testing.T) {
 		t.Fatal("missing status key unexpectedly succeeded")
 	}
 }
+
+func TestSanitizedEndpoint(t *testing.T) {
+	tests := []struct {
+		input string
+		want  string
+	}{
+		{input: "", want: ""},
+		{input: "wsfs://example.test:20001/", want: "wsfs://example.test:20001/"},
+		{input: "wsfss://alice:secret@example.test/share", want: "wsfss://alice:REDACTED@example.test/share"},
+		{input: "alice:secret@example.test:20001", want: "alice:REDACTED@example.test:20001"},
+	}
+	for _, test := range tests {
+		if got := sanitizedEndpoint(test.input); got != test.want {
+			t.Errorf("sanitizedEndpoint(%q) = %q; want %q", test.input, got, test.want)
+		}
+	}
+}
+
+func TestPrepareDownloadForExternalEndpointThroughMount(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"backend", "mount"} {
+		if err := os.Mkdir(filepath.Join(root, dir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := prepareTransfer(root, "download", 4096, 1024, true); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, "mount", "download.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 4096 {
+		t.Fatalf("download fixture size = %d; want 4096", info.Size())
+	}
+	if _, err := os.Stat(filepath.Join(root, "backend", "download.bin")); !os.IsNotExist(err) {
+		t.Fatalf("local backend fixture unexpectedly exists: %v", err)
+	}
+}
+
+func TestPrepareLocalDownloadRemovesCompletedUploadFixture(t *testing.T) {
+	root := t.TempDir()
+	backend := filepath.Join(root, "backend")
+	if err := os.Mkdir(backend, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(backend, "upload.bin"), []byte("measured upload"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareTransfer(root, "download", 4096, 1024, false); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(backend, "upload.bin")); !os.IsNotExist(err) {
+		t.Fatalf("completed upload fixture still exists: %v", err)
+	}
+	info, err := os.Stat(filepath.Join(backend, "download.bin"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Size() != 4096 {
+		t.Fatalf("download fixture size = %d; want 4096", info.Size())
+	}
+}
+
+func TestCaptureTransferMemorySkipsMissingProcesses(t *testing.T) {
+	memory, errors := captureTransferMemory(-1, -1)
+	if len(errors) != 0 {
+		t.Fatalf("captureTransferMemory returned errors for missing processes: %v", errors)
+	}
+	if memory.Server != nil {
+		t.Fatal("captureTransferMemory recorded a missing server")
+	}
+}

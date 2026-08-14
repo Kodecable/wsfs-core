@@ -5,7 +5,7 @@ continuous file transfer through a real WSFS mount.
 
 ## What A Run Captures
 
-- `result.json`: exact configuration, service PIDs, wall-clock throughput,
+- `result.json`: exact configuration, local WSFS process PIDs, wall-clock throughput,
   bytes, digest, profile errors, and FUSE connection ID.
 - `profiles/upload/` and `profiles/download/`: separate sampled CPU call
   stacks and per-process counter summaries for each transfer direction. These
@@ -29,21 +29,54 @@ metadata-only or page-fault-free probe. The `--block-size` setting controls the
 application's system-call size and is recorded independently from the WSFS
 protocol frame size.
 
-The harness enables Go pprof capture by default (`--go-pprof=true`). It passes
-distinct loopback `--debug-pprof` addresses to the server and mount client, so
-the supplied `wsfs` binary must be a debug build. Disable this only when
-profiling a release binary that does not register `--debug-pprof`:
+For a local `upload,download` run, the harness deletes the completed
+`backend/upload.bin` before creating the download fixture. This keeps the
+tmpfs data footprint to one transfer-sized file; deletion occurs after the
+measured upload and is outside both timing windows. External-endpoint mode
+never deletes the remote upload fixture.
+
+The harness enables Go pprof capture by default (`--go-pprof=true`). In the
+default local mode it passes distinct loopback `--debug-pprof` addresses to
+the server and mount client. With `--endpoint`, it configures pprof only for
+the local mount client. The supplied `wsfs` binary must be a debug build.
+Disable this when profiling a release binary that does not register
+`--debug-pprof`:
 
 ```shell
 go run . --go-pprof=false --wsfs-bin /path/to/release-wsfs
 ```
 
+## Test An Existing Endpoint
+
+Pass `--endpoint` to skip the local `quick-serve` process and benchmark only
+the mount client against an existing WSFS endpoint:
+
+```shell
+go run . \
+  --endpoint 'wsfss://user:password@example.test/share/' \
+  --wsfs-bin ../../build/wsfs-linux-amd64 \
+  --size 4GiB \
+  --block-size 16MiB \
+  --profile all
+```
+
+In this mode, `perf`, Go pprof, RSS, and peak-memory capture apply only to the
+local mount client. No server PID or server profile is recorded. Passwords in
+the endpoint are replaced with `REDACTED` in `result.json`.
+
+The endpoint must be writable. The harness uses `upload.bin` and
+`download.bin` in the mounted endpoint directory, overwriting those names.
+For a download run it first writes the requested test data through the mount;
+fixture preparation and warmup are not included in measured download time.
+Use `--mode upload` when the endpoint cannot retain a download fixture.
+
 ## Reproducibility
 
-This is a deliberately favorable local loopback workload. On heterogeneous
-Intel CPUs, scheduler placement on performance and efficiency cores can
-materially affect its throughput. Bind both sides of a comparison to the same
-set of independent performance cores rather than comparing unpinned runs.
+The default mode is a deliberately favorable local loopback workload. On
+heterogeneous Intel CPUs, scheduler placement on performance and efficiency
+cores can materially affect its throughput. Bind the local processes of both
+sides of a comparison to the same set of independent performance cores rather
+than comparing unpinned runs.
 
 For example, on a host where CPUs `2,4,6,8,10` are separate performance cores:
 
@@ -62,7 +95,7 @@ hyperthread siblings of one physical core.
 
 ## Current Regression Baseline
 
-This is the a controlled baseline, captured on 2026-08-11. It is for later
+This is a controlled baseline, captured on 2026-08-14. It is for later
 performance-regression and optimization comparisons only. It is not a
 performance reference for production workloads: the server and client
 communicate over loopback, the output directory is on `/tmp` tmpfs, and the
@@ -88,18 +121,20 @@ taskset -c 2,4,6,8,10 go run . \
   --go-pprof=true
 ```
 
-The results:
+Two complete runs were captured. The aggregated results are:
 
-| Direction | Throughput | Go `alloc_space`: server / mount | `VmHWM`: server / mount |
+| Direction | Throughput, mean (range) | Go `alloc_space`, mean: server / mount | `VmHWM`, max: server / mount |
 | --- | ---: | ---: | ---: |
-| upload | 563.08 MiB/s | 37,459,925 B / 72,234,650 B | 16,396,288 B / 16,973,824 B |
-| download | 703.54 MiB/s | 7,939,889 B / 35,757,095 B | 16,396,288 B / 17,383,424 B |
+| upload | 630.69 MiB/s | 28,690,261 B / 42,090,431 B | 16,474,112 B / 17,272,832 B |
+| download | 865.89 MiB/s | 10,574,273 B / 40,214,526 B | 16,769,024 B / 17,326,080 B |
 
-`alloc_space` is the `allocs` pprof before/after delta for the measured
-transfer, after warmup. `VmHWM` is read from `/proc/<pid>/status` before
-server and mount exit. Because those processes are shared by both directions,
-the download `VmHWM` is the cumulative process high-water mark through the
-end of the complete run, not a reset per-direction counter.
+The means are arithmetic means of the two complete runs. `alloc_space` is the
+`allocs` pprof before/after delta for the measured transfer, after warmup.
+`VmHWM` is read from `/proc/<pid>/status` before server and mount exit; the
+table retains the larger value from the two runs. Because those processes are
+shared by both directions, each run's download `VmHWM` is the cumulative
+process high-water mark through the end of that complete run, not a reset
+per-direction counter.
 
 ## Build And Run
 

@@ -12,6 +12,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,6 +30,7 @@ var pprofHTTPClient = &http.Client{Timeout: 15 * time.Second}
 
 type config struct {
 	wsfsBin   string
+	endpoint  string
 	outputDir string
 	size      int64
 	blockSize int
@@ -60,6 +62,7 @@ type result struct {
 
 type resultConfig struct {
 	WSFSBin   string   `json:"wsfs_bin"`
+	Endpoint  string   `json:"endpoint"`
 	Size      int64    `json:"size_bytes"`
 	BlockSize int      `json:"block_size_bytes"`
 	Modes     []string `json:"modes"`
@@ -69,7 +72,7 @@ type resultConfig struct {
 }
 
 type processResult struct {
-	ServerPID      int    `json:"server_pid"`
+	ServerPID      int    `json:"server_pid,omitempty"`
 	MountPID       int    `json:"mount_pid"`
 	ServerPprofURL string `json:"server_pprof_url,omitempty"`
 	MountPprofURL  string `json:"mount_pprof_url,omitempty"`
@@ -95,8 +98,8 @@ type profileResult struct {
 }
 
 type transferMemory struct {
-	Server processMemory `json:"server"`
-	Mount  processMemory `json:"mount"`
+	Server *processMemory `json:"server,omitempty"`
+	Mount  processMemory  `json:"mount"`
 }
 
 type processMemory struct {
@@ -130,6 +133,7 @@ func main() {
 func parseFlags() (config, error) {
 	var (
 		wsfsBin   = flag.String("wsfs-bin", defaultWSFSBinary(), "Path to the wsfs executable")
+		endpoint  = flag.String("endpoint", "", "Mount this WSFS endpoint instead of starting a local server")
 		outputDir = flag.String("output", defaultOutputDir(), "Directory to retain this run's artifacts")
 		sizeText  = flag.String("size", "4GiB", "Bytes transferred per measured run; accepts B, KiB, MiB, GiB, or TiB")
 		blockText = flag.String("block-size", "16MiB", "Application read/write buffer size")
@@ -137,7 +141,7 @@ func parseFlags() (config, error) {
 		warmup    = flag.Int("warmup", 1, "Unprofiled warmup iterations per mode")
 		timeout   = flag.Duration("timeout", defaultTimeout, "Timeout for one transfer")
 		profile   = flag.String("profile", string(profileAll), "Profiling: none, stat, record, or all")
-		goPprof   = flag.Bool("go-pprof", true, "Collect debug Go allocs and heap snapshots from server and mount")
+		goPprof   = flag.Bool("go-pprof", true, "Collect debug Go allocs and heap snapshots from local WSFS processes")
 	)
 	flag.Parse()
 
@@ -169,7 +173,7 @@ func parseFlags() (config, error) {
 		return config{}, errors.New("this harness is supported only on Linux")
 	}
 	return config{
-		wsfsBin: *wsfsBin, outputDir: *outputDir, size: size, blockSize: int(blockSize64),
+		wsfsBin: *wsfsBin, endpoint: strings.TrimSpace(*endpoint), outputDir: *outputDir, size: size, blockSize: int(blockSize64),
 		modes: modes, warmup: *warmup, timeout: *timeout, profile: mode, goPprof: *goPprof,
 	}, nil
 }
@@ -190,7 +194,7 @@ func run(cfg config) (runErr error) {
 
 	res := result{
 		StartedAt:     time.Now(),
-		Configuration: resultConfig{WSFSBin: cfg.wsfsBin, Size: cfg.size, BlockSize: cfg.blockSize, Modes: cfg.modes, Warmup: cfg.warmup, Profile: string(cfg.profile), GoPprof: cfg.goPprof},
+		Configuration: resultConfig{WSFSBin: cfg.wsfsBin, Endpoint: sanitizedEndpoint(cfg.endpoint), Size: cfg.size, BlockSize: cfg.blockSize, Modes: cfg.modes, Warmup: cfg.warmup, Profile: string(cfg.profile), GoPprof: cfg.goPprof},
 		Profiles:      profileResult{Requested: string(cfg.profile)},
 	}
 	defer func() {
@@ -200,35 +204,41 @@ func run(cfg config) (runErr error) {
 		}
 	}()
 
-	port, err := reservePort()
-	if err != nil {
-		return err
-	}
-	serverArgs := []string{"quick-serve", "--storage", filepath.Join(root, "backend"), "--level", "warning", "--no-log-color"}
+	endpoint := cfg.endpoint
+	var server *managedProcess
 	var serverPprof pprofTarget
-	if cfg.goPprof {
-		pprofPort, err := reservePort()
+	if endpoint == "" {
+		port, err := reservePort()
 		if err != nil {
-			return fmt.Errorf("reserve server pprof port: %w", err)
-		}
-		serverPprof = newPprofTarget("server", pprofPort)
-		serverArgs = append(serverArgs, "--debug-pprof", serverPprof.address)
-		res.Processes.ServerPprofURL = serverPprof.url
-	}
-	serverArgs = append(serverArgs, fmt.Sprintf("127.0.0.1:%d", port))
-	server, err := startProcess("server", filepath.Join(root, "logs", "server.log"), cfg.wsfsBin, serverArgs...)
-	if err != nil {
-		return err
-	}
-	defer stopProcess(server)
-	res.Processes.ServerPID = server.pid()
-	if err := waitTCP(port, server, 15*time.Second); err != nil {
-		return err
-	}
-	if cfg.goPprof {
-		if err := waitPprof(serverPprof, server, 15*time.Second); err != nil {
 			return err
 		}
+		serverArgs := []string{"quick-serve", "--storage", filepath.Join(root, "backend"), "--level", "warning", "--no-log-color"}
+		if cfg.goPprof {
+			pprofPort, err := reservePort()
+			if err != nil {
+				return fmt.Errorf("reserve server pprof port: %w", err)
+			}
+			serverPprof = newPprofTarget("server", pprofPort)
+			serverArgs = append(serverArgs, "--debug-pprof", serverPprof.address)
+			res.Processes.ServerPprofURL = serverPprof.url
+		}
+		serverArgs = append(serverArgs, fmt.Sprintf("127.0.0.1:%d", port))
+		server, err = startProcess("server", filepath.Join(root, "logs", "server.log"), cfg.wsfsBin, serverArgs...)
+		if err != nil {
+			return err
+		}
+		defer stopProcess(server)
+		res.Processes.ServerPID = server.pid()
+		if err := waitTCP(port, server, 15*time.Second); err != nil {
+			return err
+		}
+		if cfg.goPprof {
+			if err := waitPprof(serverPprof, server, 15*time.Second); err != nil {
+				return err
+			}
+		}
+		endpoint = fmt.Sprintf("wsfs://127.0.0.1:%d/", port)
+		res.Configuration.Endpoint = endpoint
 	}
 
 	mountRoot := filepath.Join(root, "mount")
@@ -243,7 +253,7 @@ func run(cfg config) (runErr error) {
 		mountArgs = append(mountArgs, "--debug-pprof", mountPprof.address)
 		res.Processes.MountPprofURL = mountPprof.url
 	}
-	mountArgs = append(mountArgs, fmt.Sprintf("wsfs://127.0.0.1:%d/", port), mountRoot)
+	mountArgs = append(mountArgs, endpoint, mountRoot)
 	mount, err := startProcess("mount", filepath.Join(root, "logs", "mount.log"), cfg.wsfsBin, mountArgs...)
 	if err != nil {
 		return err
@@ -270,7 +280,7 @@ func run(cfg config) (runErr error) {
 		if err := os.MkdirAll(profileDir, 0o755); err != nil {
 			return fmt.Errorf("create %s profile directory: %w", mode, err)
 		}
-		if err := prepareTransfer(root, mode, cfg.size, cfg.blockSize); err != nil {
+		if err := prepareTransfer(root, mode, cfg.size, cfg.blockSize, cfg.endpoint != ""); err != nil {
 			return fmt.Errorf("prepare %s: %w", mode, err)
 		}
 		for i := 0; i < cfg.warmup; i++ {
@@ -317,7 +327,7 @@ func run(cfg config) (runErr error) {
 	return nil
 }
 
-func prepareTransfer(root, mode string, size int64, blockSize int) error {
+func prepareTransfer(root, mode string, size int64, blockSize int, externalEndpoint bool) error {
 	switch mode {
 	case "upload":
 		err := os.Remove(filepath.Join(root, "mount", "upload.bin"))
@@ -326,7 +336,17 @@ func prepareTransfer(root, mode string, size int64, blockSize int) error {
 		}
 		return err
 	case "download":
-		return writePatternFile(filepath.Join(root, "backend", "download.bin"), size, blockSize)
+		if !externalEndpoint {
+			err := os.Remove(filepath.Join(root, "backend", "upload.bin"))
+			if err != nil && !errors.Is(err, os.ErrNotExist) {
+				return fmt.Errorf("remove completed upload fixture: %w", err)
+			}
+		}
+		base := "backend"
+		if externalEndpoint {
+			base = "mount"
+		}
+		return writePatternFile(filepath.Join(root, base, "download.bin"), size, blockSize)
 	default:
 		return fmt.Errorf("unknown mode %q", mode)
 	}
@@ -751,6 +771,9 @@ func startProfilers(mode profileMode, profileDir, logsDir, phase string, serverP
 		name string
 		pid  int
 	}{{"server", serverPID}, {"mount", mountPID}} {
+		if target.pid <= 0 {
+			continue
+		}
 		if mode == profileStat || mode == profileAll {
 			start("perf-stat-"+target.name,
 				"stat", "--output", filepath.Join(profileDir, target.name+".stat.csv"), "-x,",
@@ -828,6 +851,9 @@ func writeFuseSample(w io.Writer, id uint64, serverPID, mountPID int) {
 		name string
 		pid  int
 	}{{"server", serverPID}, {"mount", mountPID}} {
+		if process.pid <= 0 {
+			continue
+		}
 		rss, err := readProcStatusKiB(process.pid, "VmRSS")
 		if err != nil {
 			sample[process.name+"_rss_error"] = err.Error()
@@ -844,20 +870,27 @@ func writeFuseSample(w io.Writer, id uint64, serverPID, mountPID int) {
 func captureTransferMemory(serverPID, mountPID int) (transferMemory, []string) {
 	var memory transferMemory
 	var errors []string
+	serverMemory := processMemory{}
 	for _, process := range []struct {
 		name string
 		pid  int
 		dst  *processMemory
 	}{
-		{name: "server", pid: serverPID, dst: &memory.Server},
+		{name: "server", pid: serverPID, dst: &serverMemory},
 		{name: "mount", pid: mountPID, dst: &memory.Mount},
 	} {
+		if process.pid <= 0 {
+			continue
+		}
 		hwm, err := readProcStatusKiB(process.pid, "VmHWM")
 		if err != nil {
 			errors = append(errors, fmt.Sprintf("read %s VmHWM: %v", process.name, err))
 			continue
 		}
 		process.dst.VmHWMBytes = hwm * 1024
+		if process.name == "server" {
+			memory.Server = &serverMemory
+		}
 	}
 	return memory, errors
 }
@@ -926,6 +959,33 @@ func parseBytes(value string) (int64, error) {
 		return 0, errors.New("invalid byte value")
 	}
 	return base * multiplier, nil
+}
+
+func sanitizedEndpoint(endpoint string) string {
+	endpoint = strings.TrimSpace(endpoint)
+	if endpoint == "" {
+		return ""
+	}
+	candidate := endpoint
+	shorthand := !strings.Contains(candidate, "://")
+	if shorthand {
+		candidate = "//" + candidate
+	}
+	parsed, err := url.Parse(candidate)
+	if err != nil {
+		return "<invalid endpoint>"
+	}
+	if parsed.User != nil {
+		username := parsed.User.Username()
+		if _, hasPassword := parsed.User.Password(); hasPassword {
+			parsed.User = url.UserPassword(username, "REDACTED")
+		}
+	}
+	value := parsed.String()
+	if shorthand {
+		value = strings.TrimPrefix(value, "//")
+	}
+	return value
 }
 
 func defaultWSFSBinary() string {
