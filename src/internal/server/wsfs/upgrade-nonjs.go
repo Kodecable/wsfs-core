@@ -12,7 +12,7 @@ func websocketAcceptOptions() *websocket.AcceptOptions {
 	return &websocket.AcceptOptions{
 		Subprotocols:    []string{wsfsprotocol.WSSubprotocol},
 		CompressionMode: websocket.CompressionDisabled,
-		ReadBufferSize:  websocketReadBufferSize,
-		WriteBufferSize: websocketWriteBufferSize,
+		ReadBufferSize:  wsfsprotocol.WebsocketReadBufferSize,
+		WriteBufferSize: wsfsprotocol.WebsocketWriteBufferSize,
 	}
 }

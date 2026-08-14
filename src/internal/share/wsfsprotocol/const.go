@@ -3,10 +3,12 @@ package wsfsprotocol
 // There are consts defined by spec
 
 const (
-	MaxMsgSize        int = 8192
-	MaxCommandLength  int = MaxMsgSize
-	MaxResponseLength int = MaxMsgSize
-	WSSubprotocol         = "WSFS/draft.6"
+	MaxMsgSize               int = 32 * 1024
+	MaxCommandLength         int = MaxMsgSize
+	MaxResponseLength        int = MaxMsgSize
+	WebsocketReadBufferSize      = 64 * 1024
+	WebsocketWriteBufferSize     = 32 * 1024
+	WSSubprotocol                = "WSFS/draft.7"
 )
 
 const MaxErrorDescLength int = MaxResponseLength - 4 // header(2) + string length prefix(2)

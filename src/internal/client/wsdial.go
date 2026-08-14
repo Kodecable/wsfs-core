@@ -18,11 +18,6 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-const (
-	websocketReadBufferSize  = 1024
-	websocketWriteBufferSize = 16 * 1024
-)
-
 type certHashMismatchError struct {
 	Expected string
 	Actual   string
