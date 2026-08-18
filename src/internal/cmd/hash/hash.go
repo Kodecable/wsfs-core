@@ -5,10 +5,10 @@ import (
 	"fmt"
 	"os"
 	cmdexit "wsfs-core/internal/cmd/exit"
+	cmdpassword "wsfs-core/internal/cmd/password"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/crypto/bcrypt"
-	"golang.org/x/term"
 )
 
 var (
@@ -22,9 +22,7 @@ var HashCmd = &cobra.Command{
 If no password is given as arguments, one will be read from stdin`,
 	RunE: func(_ *cobra.Command, args []string) error {
 		if len(args) == 0 {
-			fmt.Printf("Password: ")
-			password, err := term.ReadPassword(int(os.Stdin.Fd()))
-			fmt.Printf("\n")
+			password, err := cmdpassword.ReadStdin()
 			if err != nil {
 				return cmdexit.New(1, fmt.Errorf("unable to read stdin: %w", err))
 			}

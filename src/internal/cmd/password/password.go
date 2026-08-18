@@ -57,6 +57,10 @@ UnknownSource:
 	return "", fmt.Errorf("unknown password source %q; want 'stdin', 'env:NAME', or 'file:PATH'", source)
 }
 
+func ReadStdin() (pwd string, err error) {
+	return readStdin()
+}
+
 func readStdin() (pwd string, err error) {
 	fmt.Print("Password: ")
 
