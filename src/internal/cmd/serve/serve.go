@@ -45,8 +45,8 @@ var ServeCmd = &cobra.Command{
 			log.Info().Str("Addr", pprofListener.Address()).Msg("Debug pprof listening")
 		}
 
-		config, err := findAndDecodeConfig(configPath)
-		if err != nil {
+		config := serverConfig.Default
+		if err := serverConfig.Decode(&config, configPath); err != nil {
 			return cmdexit.New(2, err)
 		}
 		if c.Flags().Changed("insecure-session-id-math-rand") {
@@ -93,7 +93,9 @@ func init() {
 		cmdflags.AddDebugPprofFlag(ServeCmd.Flags(), &debugPprofAddress)
 	}
 
-	ServeCmd.Flags().StringVarP(&configPath, "config", "c", internalDefaultConfigPath, "Path to config file")
+	ServeCmd.Flags().StringVarP(&configPath, "config", "c", "", "Path to config file")
+	ServeCmd.MarkFlagFilename("config", "toml")
+	ServeCmd.MarkFlagRequired("config")
 	cmdflags.AddLoggingFlags(ServeCmd.Flags(), &logLevel, &noLogTime, &noLogColor, &jsonLog)
 	ServeCmd.Flags().BoolVar(&insecureSessionIdMathRand, "insecure-session-id-math-rand", false, "Use math/rand for WSFS session resume IDs instead of crypto/rand; insecure and easier to predict")
 }

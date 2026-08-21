@@ -217,5 +217,6 @@ func init() {
 	cmdflags.AddLoggingFlags(QuickServeCmd.Flags(), &logLevel, &noLogTime, &noLogColor, &jsonLog)
 	cmdflags.AddFsIDFlags(QuickServeCmd.Flags(), &uid, &gid, &otherUid, &otherGid)
 	QuickServeCmd.Flags().StringVarP(&storage, "storage", "s", "", "Storage path")
+	QuickServeCmd.MarkFlagDirname("storage")
 	cmdflags.AddPasswordFlag(QuickServeCmd.Flags(), &passwordSource)
 }

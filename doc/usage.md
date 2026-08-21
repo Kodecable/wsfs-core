@@ -16,15 +16,7 @@ This command starts a server based on the provided configuration file. To view a
 $ wsfs serve --help
 ```
 
-If you don't specify a config file option, the server will search for the following files in order:
-
-1. `./server.toml`
-2. `./wsfs.toml`
-3. `./config.toml`
-4. `~/.config/wsfs/server.toml`
-5. `/etc/wsfs/server.toml`
-
-If no configuration file is found or if the specified path doesn't exist, the server will start with the default settings. In production, we recommend against relying on automatic config file search or the default settings.
+This command requires a configuration flag. Most options are intentionally designed to be set only through a configuration file rather than a cli flag.
 
 For more information about configuration files, see [server-config-example.toml](https://github.com/Kodecable/wsfs-core/blob/main/doc/server-config-example.toml).
 
