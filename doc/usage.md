@@ -74,11 +74,9 @@ This command instructs the server to reload its configuration. To view all avail
 $ wsfs reload-server --help
 ```
 
-This command is only available on Linux.
+This command is only available on Unix.
 
 If SSL certificates or WebUI custom resources have changed, please reload the server to ensure it works properly.
-
-If no PID is specified, it will automatically try to find one. However, this auto-find function is not recommended for production use.
 
 This command cannot check the result of reload; please check the server's log.
 

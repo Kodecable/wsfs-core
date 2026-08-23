@@ -14,6 +14,7 @@ This server supports the `PATCH` method for [sabre/dav partial update](https://s
 
 For `GET` and `HEAD` requests, the `download` query parameter controls the `Content-Disposition` response header. When the parameter is present, the response is sent as an attachment unless its value is `false` or `0`:
 
+- `/path/to/file` return a response without `Content-Disposition`.
 - `/path/to/file?download` and `/path/to/file?download=1` return an attachment.
 - `/path/to/file?download=false` and `/path/to/file?download=0` return an inline response.
 
@@ -116,10 +117,10 @@ The direct-mount method requires root privileges but does not require userspace 
 
 On Linux, when the mount uses the default userspace `fusemount` method, the mount client tries to read and log the FUSE connection ID from `/proc/self/mountinfo`. This value also can be found as the Dev field in the Stat_t result for a file in the mount. If the ID cannot be determined, the client logs a warning instead.
 
-The connection ID can be used to abort a FUSE connection when a mount is stuck and cannot be unmounted normally. Replace `<id>` and `<mountpoint>` with the values from the mount log:
+The connection ID can be used to abort a FUSE connection when a mount is stuck and cannot be unmounted normally (e.g. `wsfs mount` killed by SIGKILL). Replace `<id>` and `<mountpoint>` with the values from the mount log:
 
 ```shell
-$ sudo sh -c 'echo 1 > /sys/fs/fuse/connections/<id>/abort'
+$ echo 1 > /sys/fs/fuse/connections/<id>/abort'
 $ fusermount3 -uz <mountpoint>
 ```
 
