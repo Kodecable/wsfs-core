@@ -7,8 +7,6 @@ import (
 	"io"
 	"io/fs"
 	"os"
-	"path/filepath"
-	"strings"
 	"syscall"
 	"wsfs-core/internal/server/wsfs/timeval"
 	"wsfs-core/internal/share/wsfsprotocol"
@@ -144,22 +142,20 @@ func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStru
 		return
 	}
 	apath := s.storage.Path + req.Path
-	target, err := os.Readlink(apath)
+	raw, err := os.Readlink(apath)
 	if err != nil {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorType, "syscall error")
 		return
 	}
 
-	if target[0] != '/' {
-		target = filepath.Clean(filepath.Join(apath, target))
-	}
-	if !strings.HasPrefix(target, s.storage.Path) {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorType, "syscall error")
+	target, code := s.readlinkTarget(apath, raw)
+	if code != wsfsprotocol.ErrorOK {
+		s.writeReadlinkError(clientMark, code)
 		return
 	}
 
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.RspReadLink{TargetPath: strings.TrimPrefix(target, s.storage.Path)}.WriteAsWSMsg(s.writer, &s.writeBuf)
+		err = wsfsprotocol.RspReadLink{TargetPath: target}.WriteAsWSMsg(s.writer, &s.writeBuf)
 		s.writeDone(err)
 	}
 }

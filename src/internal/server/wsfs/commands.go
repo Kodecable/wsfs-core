@@ -97,6 +97,50 @@ func makeWSFSFileInfo(fi fs.FileInfo, mtime wsfsprotocol.Timespec, owner uint8) 
 	}
 }
 
+// readlinkTarget resolves a readlink(2) result of the link at apath to an
+// absolute host path and converts it into a target relative to the storage
+// root. It reports ErrorInvalid for a link that names the storage root itself
+// and ErrorType for a target outside the storage.
+func (s *session) readlinkTarget(apath, target string) (string, uint8) {
+	if target != "" && target[0] != '/' {
+		base := filepath.Dir(apath)
+		// A relative target belongs to the directory holding the link, and that
+		// directory may itself be reached through a symlink, as here:
+		//   /
+		//   ├─ A
+		//   │  └─ B (link to /C)
+		//   ├─ C
+		//   │  └─ D (link to ../E)
+		//   └─ E
+		// D is requested as /A/B/D. Lexically, ../E gives /A/E, which does not
+		// exist; the link really lives in C, so its target is /E. Resolve the
+		// real directory first, and fall back to the client's path when that
+		// leaves the storage, which also covers a storage root behind a symlink.
+		if realBase, err := filepath.EvalSymlinks(base); err == nil && s.storage.Contains(realBase) {
+			base = realBase
+		}
+		target = filepath.Clean(filepath.Join(base, target))
+	}
+	// A link to the storage root itself has no target a client could follow:
+	// trimming the root would leave an empty path.
+	if target == s.storage.Path {
+		return "", wsfsprotocol.ErrorInvalid
+	}
+	if !s.storage.Contains(target) {
+		return "", wsfsprotocol.ErrorType
+	}
+	return strings.TrimPrefix(target, s.storage.Path), wsfsprotocol.ErrorOK
+}
+
+// writeReadlinkError reports why a link target cannot be served.
+func (s *session) writeReadlinkError(clientMark uint8, code uint8) {
+	desc := "syscall error"
+	if code == wsfsprotocol.ErrorInvalid {
+		desc = "link to the storage root"
+	}
+	s.writeRspError(clientMark, code, desc)
+}
+
 // base ends with "/"
 func (s *session) restrictingSymlinkByFileInfo(base string, fi fs.FileInfo) (fs.FileInfo, wsfsprotocol.Timespec, error) {
 	target, err := os.Readlink(base + fi.Name())
@@ -108,7 +152,7 @@ func (s *session) restrictingSymlinkByFileInfo(base string, fi fs.FileInfo) (fs.
 		target = path.Clean(base + target)
 	}
 
-	if strings.HasPrefix(target, s.storage.Path) {
+	if s.storage.Contains(target) {
 		return fi, timeval.MTimeFromFileInfo(fi), nil
 	} else {
 		// We stat(base + fi.Name()) here rather stat(target)

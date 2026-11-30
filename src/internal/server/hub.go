@@ -197,6 +197,12 @@ func (h *Hub) IssueShutdown() {
 // commit and abort steps. Callers must hold h.lock from before this call until
 // commit has run: startup installs the registry before a reload can run, so the
 // registry is installed at most once and the install needs no CAS.
+//
+// Without that lock the reload can lose the install to startup and still commit
+// its server: a reload prepares a fresh registry (no registry installed yet),
+// startup installs its own and starts serving, then the reload's commit finds
+// another registry in place and the deferred abort stops the fresh one, which
+// the committed server was built around.
 func (h *Hub) prepareWSFSRegistry(c config.WSFS) (
 	registry *wsfs.SessionRegistry,
 	commit func(),

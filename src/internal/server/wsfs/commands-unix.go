@@ -7,7 +7,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strings"
 	"syscall"
 	"wsfs-core/internal/server/wsfs/copyfilerange"
 	"wsfs-core/internal/server/wsfs/fallocate"
@@ -257,22 +256,16 @@ func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStru
 		s.writeRspError(clientMark, wsfsprotocol.ErrorType, "syscall error")
 		return
 	}
-	target := string(buf[:size])
-
-	if target[0] != '/' {
-		target = filepath.Clean(filepath.Join(apath, target))
+	target, code := s.readlinkTarget(apath, string(buf[:size]))
+	if code != wsfsprotocol.ErrorOK {
+		// Outside symlinks are handled in getattr and readdir to prevent
+		// escaping the storage root, so fake the readlink error here.
+		s.writeReadlinkError(clientMark, code)
+		return
 	}
-
-	if strings.HasPrefix(target, s.storage.Path) {
-		target = strings.TrimPrefix(target, s.storage.Path)
-		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-			err = wsfsprotocol.RspReadLink{TargetPath: target}.WriteAsWSMsg(s.writer, &s.writeBuf)
-			s.writeDone(err)
-		}
-	} else {
-		// we will handle this kind symlinks in getattr and readdir to
-		// prevent escape storage root. So, fake it.
-		s.writeRspError(clientMark, wsfsprotocol.ErrorType, "syscall error")
+	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
+		err = wsfsprotocol.RspReadLink{TargetPath: target}.WriteAsWSMsg(s.writer, &s.writeBuf)
+		s.writeDone(err)
 	}
 }
 

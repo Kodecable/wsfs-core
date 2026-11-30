@@ -91,6 +91,15 @@ RealIpHeader = "X-Forwarded-For"
 # Common choices are `X-Forwarded-For` or `X-Real-IP`, depending on your proxy setup.
 ```
 
+### Symlinks
+
+WSFS-Core does not harden its sandbox with chroot, jails or namespaces: it runs with the permissions of the user that starts it, and enforces the storage boundary itself (the rules below). Harden that user through the host's own user system, or put the process in a chroot, jail or container yourself if you need more.
+
+- A symlink that resolves inside its storage is served as a symlink: the protocol reports the target relative to the storage root, and the mount clients rewrite it under their mount point.
+- A symlink that resolves outside its storage is an intentional administrator setup and is usable like any other path, including through WebDAV and the WebUI; reads and writes through it follow the server's permissions.
+- A symlink created through WSFS cannot name a host path: its target is interpreted relative to the storage root and `..` is rejected, so leaving the storage requires an outside-pointing symlink the administrator already created.
+- An outside-pointing symlink is not exposed as a symlink: `readlink` fails, and the entry is reported as the file or directory it resolves to, so host paths are not revealed to clients.
+
 ### WSFS
 
 #### Hard Links

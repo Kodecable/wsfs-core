@@ -1,9 +1,12 @@
 package wsfs
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"testing"
+	"wsfs-core/internal/server/config"
+	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/share/wsfsprotocol"
 )
 
@@ -49,5 +52,165 @@ func TestAppendPrefetchTargetUsesSerializedMode(t *testing.T) {
 	targets = appendPrefetchTarget(nil, file, wsfsprotocol.Dirent{Mode: uint32(os.ModeDir)})
 	if len(targets) != 1 || targets[0].Name() != "file" {
 		t.Fatalf("got targets %#v, want file", targets)
+	}
+}
+
+func TestOutsideSymlinkSharingStoragePrefixIsFlattened(t *testing.T) {
+	root := t.TempDir()
+	dataDir := filepath.Join(root, "data")
+	siblingDir := dataDir + "2" // shares the string prefix with dataDir
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(siblingDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	content := []byte("outside storage")
+	if err := os.WriteFile(filepath.Join(siblingDir, "secret"), content, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(siblingDir, "secret"), filepath.Join(dataDir, "link")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	st, err := storage.NewStorage(&config.Storage{Path: dataDir})
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	s := &session{storage: st}
+
+	entry, err := os.Lstat(filepath.Join(dataDir, "link"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	fi, _, err := s.restrictingSymlinkByFileInfo(dataDir+"/", entry)
+	if err != nil {
+		t.Fatalf("restrict symlink: %v", err)
+	}
+	if fi.Mode()&fs.ModeSymlink != 0 {
+		t.Fatal("outside symlink sharing the storage prefix was served as a symlink")
+	}
+	if !fi.Mode().IsRegular() || fi.Size() != int64(len(content)) {
+		t.Fatalf("flattened info = %v size %d, want regular file of size %d", fi.Mode(), fi.Size(), len(content))
+	}
+}
+
+func TestInsideSymlinkIsServedAsSymlink(t *testing.T) {
+	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "target"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range map[string]string{
+		"absolute": filepath.Join(dataDir, "target"),
+		"relative": "target",
+	} {
+		if err := os.Symlink(target, filepath.Join(dataDir, name)); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+	}
+
+	st, err := storage.NewStorage(&config.Storage{Path: dataDir})
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	s := &session{storage: st}
+
+	for _, name := range []string{"absolute", "relative"} {
+		entry, err := os.Lstat(filepath.Join(dataDir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		fi, _, err := s.restrictingSymlinkByFileInfo(dataDir+"/", entry)
+		if err != nil {
+			t.Fatalf("restrict %s symlink: %v", name, err)
+		}
+		if fi.Mode()&fs.ModeSymlink == 0 {
+			t.Fatalf("inside %s symlink was not served as a symlink (mode %v)", name, fi.Mode())
+		}
+	}
+}
+
+func TestReadlinkTarget(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("targets are resolved as POSIX absolute paths")
+	}
+	dataDir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dataDir, "sub"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := storage.NewStorage(&config.Storage{Path: dataDir})
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	s := &session{storage: st}
+	link := filepath.Join(dataDir, "link")
+
+	tests := []struct {
+		name   string
+		apath  string
+		target string
+		want   string
+		code   uint8
+	}{
+		{"absolute inside", link, filepath.Join(dataDir, "file"), "/file", wsfsprotocol.ErrorOK},
+		{"relative inside", filepath.Join(dataDir, "sub", "link"), "../file", "/file", wsfsprotocol.ErrorOK},
+		{"storage root", link, st.Path, "", wsfsprotocol.ErrorInvalid},
+		{"sibling sharing prefix", link, dataDir + "2/secret", "", wsfsprotocol.ErrorType},
+		{"parent", link, filepath.Dir(dataDir), "", wsfsprotocol.ErrorType},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, code := s.readlinkTarget(tt.apath, tt.target)
+			if code != tt.code {
+				t.Fatalf("code = %d, want %d", code, tt.code)
+			}
+			if got != tt.want {
+				t.Fatalf("target = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestReadlinkTargetThroughSymlinkedDirectory(t *testing.T) {
+	if filepath.Separator != '/' {
+		t.Skip("targets are resolved as POSIX absolute paths")
+	}
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "A"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "C"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "E"), []byte("data"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// B links to /C, and D inside C links to ../E: seen as /A/B/D the lexical
+	// target would be /A/E, but the file is /E.
+	if err := os.Symlink(filepath.Join(root, "C"), filepath.Join(root, "A", "B")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if err := os.Symlink("../E", filepath.Join(root, "C", "D")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	st, err := storage.NewStorage(&config.Storage{Path: root})
+	if err != nil {
+		t.Fatalf("new storage: %v", err)
+	}
+	s := &session{storage: st}
+
+	apath := filepath.Join(root, "A", "B", "D")
+	raw, err := os.Readlink(apath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target, code := s.readlinkTarget(apath, raw)
+	if code != wsfsprotocol.ErrorOK {
+		t.Fatalf("code = %d, want %d", code, wsfsprotocol.ErrorOK)
+	}
+	if target != "/E" {
+		t.Fatalf("target = %q, want %q", target, "/E")
 	}
 }
