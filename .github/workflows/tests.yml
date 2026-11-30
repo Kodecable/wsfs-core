@@ -141,9 +141,7 @@ jobs:
           if-no-files-found: ignore
 
   blackbox-windows:
-    # Linux server in WSL 2, Windows mount client on WinFsp. Advisory until the
-    # WSL and WinFsp setup has passed on main; then drop continue-on-error.
-    continue-on-error: true
+    # Linux server in WSL 2, Windows mount client on WinFsp.
     runs-on: windows-2025
     timeout-minutes: 30
     steps:
