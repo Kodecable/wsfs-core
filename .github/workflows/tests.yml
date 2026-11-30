@@ -1,0 +1,268 @@
+name: Tests
+
+permissions:
+  contents: read
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: |
+            src/go.sum
+            tests/mount-blackbox/go.sum
+
+      - name: Build and vet
+        working-directory: src
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          go build ./...
+          go vet ./...
+
+      - name: Test
+        working-directory: src
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test ./...
+          go test -race ./...
+
+      - name: Test runners
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          for module in tests/mount-blackbox tests/perf; do
+            echo "== ${module}"
+            (cd "${module}" && go vet ./... && go test ./... && go test -race ./...)
+          done
+
+      # build.sh cross-compiles every shipped binary with CGO disabled, so the
+      # full module must stay buildable without a C toolchain.
+      - name: Cross build
+        working-directory: src
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          for target in windows darwin freebsd; do
+            GOOS="${target}" go build ./...
+          done
+
+  blackbox-linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Install FUSE
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3
+          test -c /dev/fuse
+
+      - name: Build wsfs
+        working-directory: src
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../build
+          go build -o ../build/wsfs-linux-amd64 .
+
+      - name: Run mount blackbox
+        working-directory: tests/mount-blackbox
+        run: go run . --timeout 120s
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-linux-artifacts
+          path: run/mount-blackbox
+          if-no-files-found: ignore
+
+  blackbox-linux-advanced:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Install FUSE and btrfs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3 btrfs-progs
+          test -c /dev/fuse
+          sudo modprobe btrfs || true
+          sudo losetup -f
+
+      - name: Build wsfs
+        working-directory: src
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../build
+          go build -o ../build/wsfs-linux-amd64 .
+
+      - name: Run advanced mount blackbox
+        working-directory: tests/mount-blackbox
+        run: go run . --advanced --timeout 180s
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-linux-advanced-artifacts
+          path: run/mount-blackbox
+          if-no-files-found: ignore
+
+  blackbox-windows:
+    # Linux server in WSL 2, Windows mount client on WinFsp. Advisory until the
+    # WSL and WinFsp setup has passed on main; then drop continue-on-error.
+    continue-on-error: true
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      - name: Setup WSL 2
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: 2
+
+      - name: Install WinFsp
+        shell: pwsh
+        run: |
+          choco install winfsp -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "WinFsp installation failed" }
+          # Informational: the driver service name differs between WinFsp releases.
+          sc.exe query WinFsp
+          sc.exe query WinFsp.Launcher
+
+      - name: Build binaries
+        working-directory: src
+        shell: pwsh
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          New-Item -ItemType Directory -Force -Path ../build | Out-Null
+          $env:GOOS = "linux"
+          go build -o ../build/wsfs-linux-amd64 .
+          $env:GOOS = "windows"
+          go build -o ../build/wsfs-windows-amd64.exe .
+
+      - name: Start Linux server in WSL
+        shell: wsl-bash {0}
+        run: |
+          set -euo pipefail
+          install -d /tmp/wsfs/storage
+          install -m 0755 build/wsfs-linux-amd64 /tmp/wsfs/wsfs
+          cat > /tmp/wsfs/server.toml <<'TOML'
+          [Listener]
+          Network = "tcp"
+          Address = "0.0.0.0:20001"
+
+          [WSFS]
+          Enable = true
+
+          [[Storages]]
+          Id = "main"
+          Path = "/tmp/wsfs/storage"
+
+          [Anonymous]
+          Enable = true
+          ReadOnly = false
+          Storage = "main"
+          TOML
+          echo "cwd in WSL: $(pwd)"
+          setsid nohup /tmp/wsfs/wsfs serve -c /tmp/wsfs/server.toml > /tmp/wsfs/server.log 2>&1 &
+          pid=$!
+          for _ in $(seq 1 100); do
+            if ! kill -0 "${pid}" 2>/dev/null; then
+              echo "server exited before listening"
+              cat /tmp/wsfs/server.log
+              exit 1
+            fi
+            if grep -q "Listening" /tmp/wsfs/server.log 2>/dev/null; then
+              break
+            fi
+            sleep 0.1
+          done
+          if ! grep -q "Listening" /tmp/wsfs/server.log; then
+            echo "server did not report Listening"
+            cat /tmp/wsfs/server.log
+            exit 1
+          fi
+          echo "server pid: ${pid}"
+
+      - name: Run mount blackbox against WSL server
+        working-directory: tests/mount-blackbox
+        shell: pwsh
+        run: |
+          $ips = (wsl hostname -I) -split '[\s\0]+' | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' }
+          if ($ips.Count -eq 0) { throw "cannot determine WSL IP" }
+          $ip = $ips[0]
+          Write-Host "WSL IP: $ip"
+
+          $reachable = $false
+          for ($i = 0; $i -lt 60; $i++) {
+            $reachable = Test-NetConnection -ComputerName $ip -Port 20001 -InformationLevel Quiet -WarningAction SilentlyContinue
+            if ($reachable) { break }
+            Start-Sleep -Milliseconds 500
+          }
+          if (-not $reachable) { throw "WSL server is not reachable at ${ip}:20001" }
+
+          go run . --wsfs-bin ../../build/wsfs-windows-amd64.exe --endpoint "wsfs://${ip}:20001/" --timeout 120s
+          if ($LASTEXITCODE -ne 0) { throw "mount blackbox failed" }
+
+      - name: Collect WSL server log
+        if: failure()
+        shell: wsl-bash {0}
+        run: |
+          mkdir -p run/mount-blackbox
+          cp /tmp/wsfs/server.log run/mount-blackbox/wsl-server.log || true
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-windows-artifacts
+          path: run/mount-blackbox
+          if-no-files-found: ignore
+
+      - name: Cleanup
+        if: always()
+        shell: pwsh
+        run: |
+          Get-Process wsfs -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          wsl --shutdown
