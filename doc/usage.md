@@ -22,6 +22,12 @@ For more information about configuration files, see [server-config-example.toml]
 
 For running the server as a systemd service, see [wsfs-systemd-service-example.service](https://github.com/Kodecable/wsfs-core/blob/main/doc/server-config-example.service).
 
+For systemd socket activation, install [server-config-example.socket](https://github.com/Kodecable/wsfs-core/blob/main/doc/server-config-example.socket) as `wsfs.socket`, set `Network = "systemd_socket"`, and enable the socket unit instead of the service:
+
+```shell
+$ sudo systemctl enable --now wsfs.socket
+```
+
 ### Quick Serve Command
 
 This command starts a server using the provided options. To view all available options and examples:
@@ -80,7 +86,7 @@ If SSL certificates or WebUI custom resources have changed, please reload the se
 
 This command cannot check the result of reload; please check the server's log.
 
-Reloading does not intentionally destroy established WSFS sessions. For listener changes, the server starts the replacement listener before shutting down the old one and waits for active work to finish. See [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md) for the session lifecycle details.
+Reloading keeps established WSFS sessions and lets in-flight requests finish. A change the server cannot apply is rejected and the old configuration keeps running; see [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md) for the listener rules.
 
 ### Hash Command
 

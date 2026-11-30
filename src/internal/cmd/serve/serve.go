@@ -53,8 +53,16 @@ var ServeCmd = &cobra.Command{
 			config.WSFS.InsecureSessionIdMathRand = insecureSessionIdMathRand
 		}
 
-		hub, err := server.NewHub()
+		initialListenerSource, err := consumeActivatedListener(config.Listener)
 		if err != nil {
+			return cmdexit.New(2, fmt.Errorf("resolve activated listener: %w", err))
+		}
+
+		hub, err := server.NewHub(server.WithInitialListenerSource(initialListenerSource))
+		if err != nil {
+			if initialListenerSource != nil {
+				_ = initialListenerSource.Close()
+			}
 			return cmdexit.New(2, fmt.Errorf("init server failed: %w", err))
 		}
 

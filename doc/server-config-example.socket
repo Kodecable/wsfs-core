@@ -1,0 +1,20 @@
+# Install as /etc/systemd/system/wsfs.socket and enable it instead of
+# wsfs.service. In server.toml, use:
+#
+# [Listener]
+# Network = "systemd_socket"
+# Address = "wsfs"
+
+[Unit]
+Description=Websocket Filesystem Server Socket
+
+[Socket]
+ListenStream=/run/wsfs.sock
+FileDescriptorName=wsfs
+SocketMode=0660
+SocketUser=storager
+SocketGroup=storager
+RemoveOnStop=true
+
+[Install]
+WantedBy=sockets.target

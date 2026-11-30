@@ -70,7 +70,11 @@ Servers that support reload will handle the POSIX signal `SIGHUP` and reload the
 
 The reload operation is thread-safe. If the new configuration has errors, the server will refuse to reload and continue using the old configuration.
 
-The WSFS session registry is retained across reloads. When the listener is replaced, the old HTTP server is shut down after the new listener is ready, so long-lived WSFS sessions can survive a listener reload. The server waits for in-flight requests and does not impose a deadline on this shutdown wait.
+Reloading keeps established WSFS sessions and lets in-flight requests finish. TLS settings are re-read even when the certificate paths are unchanged.
+
+`Network` and `Address` are compared as written, and a changed target is bound while the old socket is still open, so a change that actually listens on the same socket (e.g. `":8080"` to `"0.0.0.0:8080"`) fails with `address already in use`; if you really need the different spelling, restart instead.
+
+On Linux, `systemd_socket` takes one descriptor whose `Address` is empty or the unit's `FileDescriptorName`, and only at process start: a reload can switch to `tcp`/`unix` but not into activation or to another descriptor. For a filesystem Unix socket, WSFS-Core never removes a path it did not create: an existing socket file makes the bind fail with `address already in use` and must be removed manually. Socket files WSFS-Core created are removed on a best-effort basis at shutdown.
 
 ### WebUI
 

@@ -7,10 +7,17 @@
 #ServerHeader = ""
 
 [Listener]
-Network = "tcp" # "tcp" or "unix"
+Network = "tcp"
 
-# tcp: address
-# unix: unix socket path
+# Supported networks:
+# `tcp` (`tcp4`/`tcp6` also work): host:port, for example ":20001". A wildcard
+#        host is dual-stack on Linux; use "tcp4" or "127.0.0.1:20001" for
+#        IPv4 only.
+# `unix`: a filesystem path or, on Linux, an abstract name such as "@wsfs";
+#         WSFS-Core never deletes an existing path, so remove a stale socket
+#         file first.
+# `systemd_socket` (Linux only): one descriptor from systemd; Address is empty
+#         or the unit's FileDescriptorName.
 Address = ":20001"
 
 [Listener.TLS]

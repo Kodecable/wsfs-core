@@ -7,6 +7,7 @@ go 1.25.0
 replace github.com/coder/websocket => github.com/Kodecable/wsfs-core-coder-websocket v1.8.15-wsfs.1
 
 require (
+	github.com/coreos/go-systemd/v22 v22.7.0
 	github.com/spf13/cobra v1.10.2
 	github.com/valyala/quicktemplate v1.8.0
 	github.com/winfsp/cgofuse v1.6.0

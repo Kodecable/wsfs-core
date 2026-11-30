@@ -1,11 +1,12 @@
-# Place to /etc/systemd/system/wsfs.service
+# Install as /etc/systemd/system/wsfs.service. For socket activation, install
+# server-config-example.socket as wsfs.socket and enable that unit instead.
 [Unit]
 Description=Websocket Filesystem Server
 After=network-online.target
 
 [Service]
 Type=simple
-# It's recommand to create a user run wsfs
+# It is recommended to run WSFS as a dedicated user.
 User=storager
 #ExecStart=/opt/wsfs/bin/wsfs serve --config /etc/wsfs/server.toml --no-log-time
 ExecStart=/usr/bin/wsfs serve --config /etc/wsfs/server.toml --no-log-time
