@@ -165,9 +165,13 @@ jobs:
         run: |
           choco install winfsp -y --no-progress
           if ($LASTEXITCODE -ne 0) { throw "WinFsp installation failed" }
-          # Informational: the driver service name differs between WinFsp releases.
-          sc.exe query WinFsp
-          sc.exe query WinFsp.Launcher
+
+          $winfspDll = @(
+            "C:\Program Files (x86)\WinFsp\bin\winfsp-x64.dll",
+            "C:\Program Files\WinFsp\bin\winfsp-x64.dll"
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $winfspDll) { throw "WinFsp runtime DLL not found after installation" }
+          Write-Host "WinFsp runtime: $winfspDll"
 
       - name: Build binaries
         working-directory: src
@@ -224,25 +228,64 @@ jobs:
             exit 1
           fi
           echo "server pid: ${pid}"
+          # WSL 2 uses NAT, so the Windows client reaches this server either
+          # through the distro IPv4 address or through WSL localhost forwarding.
+          endpoint_ip=""
+          default_if="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}' || true)"
+          if [ -n "${default_if}" ]; then
+            endpoint_ip="$(ip -4 -o addr show dev "${default_if}" scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1 || true)"
+          fi
+          if [ -z "${endpoint_ip}" ]; then
+            endpoint_ip="$(ip -4 -o addr show scope global 2>/dev/null | awk '{print $4}' | cut -d/ -f1 | head -n1 || true)"
+          fi
+          if [ -z "${endpoint_ip}" ]; then
+            endpoint_ip="$(hostname -I 2>/dev/null | tr ' ' '\n' | grep -E '^[0-9]{1,3}(\.[0-9]{1,3}){3}$' | head -n1 || true)"
+          fi
+          printf '%s\n' "${endpoint_ip}" > build/wsl-ip
+          echo "wsl ip: '${endpoint_ip}'"
 
       - name: Run mount blackbox against WSL server
         working-directory: tests/mount-blackbox
         shell: pwsh
         run: |
-          $ips = (wsl hostname -I) -split '[\s\0]+' | Where-Object { $_ -match '^\d{1,3}(\.\d{1,3}){3}$' }
-          if ($ips.Count -eq 0) { throw "cannot determine WSL IP" }
-          $ip = $ips[0]
-          Write-Host "WSL IP: $ip"
+          $wslIp = (Get-Content ../../build/wsl-ip -Raw -ErrorAction SilentlyContinue)
+          if ($wslIp) { $wslIp = $wslIp.Trim() }
 
-          $reachable = $false
-          for ($i = 0; $i -lt 60; $i++) {
-            $reachable = Test-NetConnection -ComputerName $ip -Port 20001 -InformationLevel Quiet -WarningAction SilentlyContinue
-            if ($reachable) { break }
-            Start-Sleep -Milliseconds 500
+          function Test-TcpPort([string]$HostName, [int]$Port) {
+            $client = [System.Net.Sockets.TcpClient]::new()
+            try {
+              $task = $client.ConnectAsync($HostName, $Port)
+              return ($task.Wait(1000) -and $client.Connected)
+            } catch {
+              return $false
+            } finally {
+              $client.Dispose()
+            }
           }
-          if (-not $reachable) { throw "WSL server is not reachable at ${ip}:20001" }
 
-          go run . --wsfs-bin ../../build/wsfs-windows-amd64.exe --endpoint "wsfs://${ip}:20001/" --timeout 120s
+          $candidates = @("127.0.0.1")
+          if ($wslIp) { $candidates += $wslIp }
+
+          $endpointHost = $null
+          foreach ($candidate in $candidates) {
+            for ($i = 0; $i -lt 40; $i++) {
+              if (Test-TcpPort -HostName $candidate -Port 20001) {
+                $endpointHost = $candidate
+                break
+              }
+              Start-Sleep -Milliseconds 500
+            }
+            if ($endpointHost) { break }
+          }
+          if (-not $endpointHost) {
+            Write-Host "wsl-ip file: '${wslIp}'"
+            wsl hostname -I
+            wsl -e sh -c "tail -n 20 /tmp/wsfs/server.log || true"
+            throw "WSL server is not reachable at 127.0.0.1:20001 or ${wslIp}:20001"
+          }
+          Write-Host "endpoint host: $endpointHost"
+
+          go run . --wsfs-bin ../../build/wsfs-windows-amd64.exe --endpoint "wsfs://${endpointHost}:20001/" --timeout 120s
           if ($LASTEXITCODE -ne 0) { throw "mount blackbox failed" }
 
       - name: Collect WSL server log
