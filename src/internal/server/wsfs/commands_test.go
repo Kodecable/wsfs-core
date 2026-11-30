@@ -7,6 +7,7 @@ import (
 	"testing"
 	"wsfs-core/internal/server/config"
 	"wsfs-core/internal/server/storage"
+	"wsfs-core/internal/server/wsfs/timeval"
 	"wsfs-core/internal/share/wsfsprotocol"
 )
 
@@ -49,7 +50,7 @@ func TestAppendPrefetchTargetUsesSerializedMode(t *testing.T) {
 
 	// Conversely, a ROOT entry presented as a directory must be selected even
 	// when the source DirEntry itself is not marked as one.
-	targets = appendPrefetchTarget(nil, file, wsfsprotocol.Dirent{Mode: uint32(os.ModeDir)})
+	targets = appendPrefetchTarget(nil, file, wsfsprotocol.Dirent{FI: wsfsprotocol.FileInfo{Mode: uint32(os.ModeDir)}})
 	if len(targets) != 1 || targets[0].Name() != "file" {
 		t.Fatalf("got targets %#v, want file", targets)
 	}
@@ -79,11 +80,11 @@ func TestOutsideSymlinkSharingStoragePrefixIsFlattened(t *testing.T) {
 	}
 	s := &session{storage: st}
 
-	entry, err := os.Lstat(filepath.Join(dataDir, "link"))
+	fi, times, err := timeval.Stat(filepath.Join(dataDir, "link"), false)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("stat symlink: %v", err)
 	}
-	fi, _, err := s.restrictingSymlinkByFileInfo(dataDir+"/", entry)
+	fi, _, err = s.restrictingSymlinkByFileInfo(dataDir+"/", fi, times)
 	if err != nil {
 		t.Fatalf("restrict symlink: %v", err)
 	}
@@ -116,11 +117,11 @@ func TestInsideSymlinkIsServedAsSymlink(t *testing.T) {
 	s := &session{storage: st}
 
 	for _, name := range []string{"absolute", "relative"} {
-		entry, err := os.Lstat(filepath.Join(dataDir, name))
+		entryFi, entryTimes, err := timeval.Stat(filepath.Join(dataDir, name), false)
 		if err != nil {
-			t.Fatal(err)
+			t.Fatalf("stat %s symlink: %v", name, err)
 		}
-		fi, _, err := s.restrictingSymlinkByFileInfo(dataDir+"/", entry)
+		fi, _, err := s.restrictingSymlinkByFileInfo(dataDir+"/", entryFi, entryTimes)
 		if err != nil {
 			t.Fatalf("restrict %s symlink: %v", name, err)
 		}

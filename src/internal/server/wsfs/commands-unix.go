@@ -106,13 +106,13 @@ func ofdLockErrorCode(err error) uint8 {
 	return wsfsErrCode(err)
 }
 
-func (s *session) convOwner(fi os.FileInfo) (ownerInfo uint8) {
+func (s *session) convOwner(fi os.FileInfo) (ownerInfo wsfsprotocol.FileInfoFlags) {
 	stat := fi.Sys().(*syscall.Stat_t)
 	if stat.Uid == s.fsIds.Uid {
-		ownerInfo += 1
+		ownerInfo |= wsfsprotocol.OWNER_UN
 	}
 	if stat.Gid == s.fsIds.Gid {
-		ownerInfo += 2
+		ownerInfo |= wsfsprotocol.OWNER_NG
 	}
 	return
 }
@@ -352,9 +352,15 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 			return
 		}
 	}
-	if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
-		err := timeval.SetPathMTime(apath, req.FI.MTime)
-		if err != nil {
+	if req.Flag&(wsfsprotocol.SETATTR_ATIME|wsfsprotocol.SETATTR_MTIME) != 0 {
+		var atime, mtime *wsfsprotocol.Timespec
+		if req.Flag&wsfsprotocol.SETATTR_ATIME != 0 {
+			atime = &req.FI.ATime
+		}
+		if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
+			mtime = &req.FI.MTime
+		}
+		if err := timeval.SetPathTimes(apath, atime, mtime); err != nil {
 			s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 			return
 		}
@@ -369,10 +375,10 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 	if req.Flag&wsfsprotocol.SETATTR_OWNER != 0 {
 		uid := s.fsIds.OtherUid
 		gid := s.fsIds.OtherGid
-		if req.FI.Owner&wsfsprotocol.OWNER_UN != 0 {
+		if req.FI.Flags&wsfsprotocol.OWNER_UN != 0 {
 			uid = s.fsIds.Uid
 		}
-		if req.FI.Owner&wsfsprotocol.OWNER_NG != 0 {
+		if req.FI.Flags&wsfsprotocol.OWNER_NG != 0 {
 			gid = s.fsIds.Gid
 		}
 		err := syscall.Chown(apath, int(uid), int(gid))
@@ -683,9 +689,15 @@ func (s *session) cmdSetAttrByFD(clientMark uint8, req wsfsprotocol.CmdSetAttrBy
 			return
 		}
 	}
-	if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
-		err := timeval.SetFDMTime(int(sfd), req.FI.MTime)
-		if err != nil {
+	if req.Flag&(wsfsprotocol.SETATTR_ATIME|wsfsprotocol.SETATTR_MTIME) != 0 {
+		var atime, mtime *wsfsprotocol.Timespec
+		if req.Flag&wsfsprotocol.SETATTR_ATIME != 0 {
+			atime = &req.FI.ATime
+		}
+		if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
+			mtime = &req.FI.MTime
+		}
+		if err := timeval.SetFDTimes(int(sfd), atime, mtime); err != nil {
 			s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 			return
 		}
@@ -700,10 +712,10 @@ func (s *session) cmdSetAttrByFD(clientMark uint8, req wsfsprotocol.CmdSetAttrBy
 	if req.Flag&wsfsprotocol.SETATTR_OWNER != 0 {
 		uid := s.fsIds.OtherUid
 		gid := s.fsIds.OtherGid
-		if req.FI.Owner&wsfsprotocol.OWNER_UN != 0 {
+		if req.FI.Flags&wsfsprotocol.OWNER_UN != 0 {
 			uid = s.fsIds.Uid
 		}
-		if req.FI.Owner&wsfsprotocol.OWNER_NG != 0 {
+		if req.FI.Flags&wsfsprotocol.OWNER_NG != 0 {
 			gid = s.fsIds.Gid
 		}
 		err := syscall.Fchown(int(sfd), int(uid), int(gid))

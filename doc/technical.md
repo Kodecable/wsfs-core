@@ -161,9 +161,15 @@ The Unix mount client preserves the setuid, setgid, and sticky bits when transla
 
 ## Protocol
 
-### Modification Time
+The complete wire format is specified in [wsfs-protocol.md](wsfs-protocol.md).
 
-The WSFS protocol transmits only `mtime`; it does not carry independent `atime` or `ctime` values. The wire representation stores seconds and nanoseconds. The mount clients use the transmitted `mtime` for the local file timestamps, so independent access and change times cannot be preserved across WSFS.
+### Timestamps and Object Identity
+
+The protocol carries four timestamps; the specification defines the wire layout. The values are opaque pass-through data read from the backend: WSFS does not define when access or modification times are updated. Mount clients report the transmitted values; when the backend cannot provide one, clients fall back to `mtime`. Linux servers read the timestamps through `statx` in one call, so birth time is reported whenever the kernel and the backend filesystem support it; other backends report what their native stat structure exposes.
+
+When the backend exposes an inode number, the server combines it with the device number and runs the pair through a fixed 64-bit finalizer to produce `InoHash`, which is transmitted with every file entry. A fixed function is used deliberately: the identity must not change when the server restarts, and it must not reveal the raw inode numbers. Mount clients use `InoHash` as their object identity, so a file keeps the same identity when it is renamed, which keeps the kernel's dentry valid across revalidation lookups. Servers without such an identity send `0`; clients then derive a mount-local identity from the path. The server also transmits the backend link count, so hard links created outside WSFS are visible to clients.
+
+The mount clients forward explicit timestamp changes to the server. Reads that hit the client's memory cache do not update atime; only reads that reach the server let the backend filesystem update it according to its own mount policy. This keeps cached reads cheap, and modern systems care little about atime.
 
 On Linux 32-bit systems, the server uses time64-compatible system calls where necessary to avoid the Y2038 limitation. The protocol can carry timestamps beyond 2038, subject to the capabilities of the backend filesystem and operating system.
 

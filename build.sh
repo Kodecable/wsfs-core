@@ -130,10 +130,16 @@ build(){
 buildAllArch(){
     case $1 in
         linux)
-            build linux 386
+            # linux/386 and linux/arm are disabled because go-fuse v2.12.x does
+            # not compile on 32-bit Linux: syscall.Splice returns (int, error)
+            # there, but the module assigns it to an int64. Upstream fixed it
+            # after v2.12.1, and no release contains the fix yet. Re-enable
+            # these targets once a go-fuse release includes it.
+            # https://github.com/hanwen/go-fuse/issues/628
+            # build linux 386
             build linux amd64
             build linux amd64v3
-            build linux arm
+            # build linux arm
             build linux arm64
             ;;
         windows)

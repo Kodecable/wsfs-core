@@ -27,7 +27,7 @@ func closeSFD(fd sfd_t) {
 	_ = (*os.File)(fd).Close()
 }
 
-func (s *session) convOwner(_ os.FileInfo) (ownerInfo uint8) {
+func (s *session) convOwner(_ os.FileInfo) (ownerInfo wsfsprotocol.FileInfoFlags) {
 	return wsfsprotocol.OWNER_UG
 }
 
@@ -217,8 +217,15 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 			return
 		}
 	}
-	if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
-		if err := timeval.SetPathMTime(apath, req.FI.MTime); err != nil {
+	if req.Flag&(wsfsprotocol.SETATTR_ATIME|wsfsprotocol.SETATTR_MTIME) != 0 {
+		var atime, mtime *wsfsprotocol.Timespec
+		if req.Flag&wsfsprotocol.SETATTR_ATIME != 0 {
+			atime = &req.FI.ATime
+		}
+		if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
+			mtime = &req.FI.MTime
+		}
+		if err := timeval.SetPathTimes(apath, atime, mtime); err != nil {
 			s.writeRspError(clientMark, osErrCode(err), "syscall error")
 			return
 		}

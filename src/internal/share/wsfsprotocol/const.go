@@ -8,7 +8,7 @@ const (
 	MaxResponseLength        int = MaxMsgSize
 	WebsocketReadBufferSize      = 64 * 1024
 	WebsocketWriteBufferSize     = 32 * 1024
-	WSSubprotocol                = "WSFS/draft.7"
+	WSSubprotocol                = "WSFS/draft.8"
 )
 
 const MaxErrorDescLength int = MaxResponseLength - 4 // header(2) + string length prefix(2)
@@ -138,11 +138,20 @@ var RenameFlags = []uint32{
 	RENAME_WHITEOUT,
 }
 
+// FileInfo.Flags: the low two bits carry the owner relation, the bits above
+// them mark which optional timestamps are meaningful. MTime is always
+// meaningful and has no flag.
 const (
-	OWNER_NN uint8 = 0
-	OWNER_UN uint8 = 1
-	OWNER_NG uint8 = 2
-	OWNER_UG uint8 = 3
+	OWNER_MASK FileInfoFlags = 0x03
+
+	OWNER_NN FileInfoFlags = 0
+	OWNER_UN FileInfoFlags = 1
+	OWNER_NG FileInfoFlags = 2
+	OWNER_UG FileInfoFlags = 3
+
+	TIME_ATIME FileInfoFlags = 0x10
+	TIME_BTIME FileInfoFlags = 0x20
+	TIME_CTIME FileInfoFlags = 0x40
 )
 
 const (
@@ -150,6 +159,7 @@ const (
 	SETATTR_MTIME uint8 = 0b0010
 	SETATTR_MODE  uint8 = 0b0100
 	SETATTR_OWNER uint8 = 0b1000
+	SETATTR_ATIME uint8 = 0b10000
 )
 
 const (

@@ -12,10 +12,7 @@ import (
 
 type DirItem struct {
 	Name  string
-	Size  uint64
-	MTime wsfsprotocol.Timespec
-	Mode  uint32
-	Owner uint8
+	FI    wsfsprotocol.FileInfo
 	Child []DirItem
 	Data  []byte
 
@@ -79,11 +76,8 @@ type readDirPlusResult struct {
 
 func makeDirItemFromDirent(d *wsfsprotocol.Dirent) DirItem {
 	return DirItem{
-		Name:  d.Name,
-		Size:  d.Size,
-		MTime: d.MTime,
-		Mode:  d.Mode,
-		Owner: d.Owner,
+		Name: d.Name,
+		FI:   d.FI,
 	}
 }
 
@@ -226,7 +220,7 @@ func (s *Session) parseReadDirPlus(
 				}
 				di := makeDirItemFromDirent(&d)
 				if section == sectionRoot {
-					if d.Mode&uint32(os.ModeDir) != 0 {
+					if d.FI.Mode&uint32(os.ModeDir) != 0 {
 						di.childReady = make(chan struct{})
 						pendingDirs = append(pendingDirs, len(list))
 					}

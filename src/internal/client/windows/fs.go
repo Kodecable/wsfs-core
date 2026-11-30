@@ -52,12 +52,24 @@ func fileMode(mode uint32) (r uint32) {
 }
 
 func statFromFileInfo(stat *fuse.Stat_t, fi *wsfsprotocol.FileInfo) {
+	atime, ctime := fi.MTime, fi.MTime
+	if fi.Flags&wsfsprotocol.TIME_ATIME != 0 {
+		atime = fi.ATime
+	}
+	if fi.Flags&wsfsprotocol.TIME_CTIME != 0 {
+		ctime = fi.CTime
+	}
+
+	stat.Ino = fi.InoHash
 	stat.Size = int64(fi.Size)
-	stat.Atim = fuse.Timespec{Sec: fi.MTime.Seconds, Nsec: fi.MTime.Nanoseconds}
-	stat.Ctim = fuse.Timespec{Sec: fi.MTime.Seconds, Nsec: fi.MTime.Nanoseconds}
+	stat.Atim = fuse.Timespec{Sec: atime.Seconds, Nsec: atime.Nanoseconds}
+	stat.Ctim = fuse.Timespec{Sec: ctime.Seconds, Nsec: ctime.Nanoseconds}
 	stat.Mtim = fuse.Timespec{Sec: fi.MTime.Seconds, Nsec: fi.MTime.Nanoseconds}
 	stat.Mode = fileMode(fi.Mode)
-	stat.Nlink = 1
+	stat.Nlink = fi.NLink
+	if stat.Nlink == 0 {
+		stat.Nlink = 1
+	}
 	stat.Blksize = fsBlockSize
 
 	stat.Blocks = int64(fi.Size / 512)
@@ -70,21 +82,11 @@ func statFromFileInfo(stat *fuse.Stat_t, fi *wsfsprotocol.FileInfo) {
 }
 
 func statFromDirItem(stat *fuse.Stat_t, di *session.DirItem) {
-	statFromFileInfo(stat, &wsfsprotocol.FileInfo{
-		Size:  di.Size,
-		MTime: di.MTime,
-		Mode:  di.Mode,
-		Owner: di.Owner,
-	})
+	statFromFileInfo(stat, &di.FI)
 }
 
 func fileInfoFromDirItem(di *session.DirItem) wsfsprotocol.FileInfo {
-	return wsfsprotocol.FileInfo{
-		Size:  di.Size,
-		MTime: di.MTime,
-		Mode:  di.Mode,
-		Owner: di.Owner,
-	}
+	return di.FI
 }
 
 func (s *fileSystem) cachePrefetchedDirChildren(parentPath string, items []session.DirItem) {

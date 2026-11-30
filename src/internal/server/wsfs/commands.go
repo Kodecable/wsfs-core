@@ -88,12 +88,17 @@ func xattrErrorCode(err error) uint8 {
 	return wsfsErrCode(err)
 }
 
-func makeWSFSFileInfo(fi fs.FileInfo, mtime wsfsprotocol.Timespec, owner uint8) wsfsprotocol.FileInfo {
+func makeWSFSFileInfo(fi fs.FileInfo, times timeval.Times, owner wsfsprotocol.FileInfoFlags) wsfsprotocol.FileInfo {
 	return wsfsprotocol.FileInfo{
-		Size:  uint64(fi.Size()),
-		MTime: mtime,
-		Mode:  uint32(fi.Mode()),
-		Owner: owner,
+		Size:    uint64(fi.Size()),
+		Mode:    uint32(fi.Mode()),
+		Flags:   owner | times.Flags,
+		NLink:   fileNLink(fi),
+		InoHash: fileInoHash(fi),
+		MTime:   times.MTime,
+		ATime:   times.ATime,
+		CTime:   times.CTime,
+		BTime:   times.BTime,
 	}
 }
 
@@ -142,10 +147,10 @@ func (s *session) writeReadlinkError(clientMark uint8, code uint8) {
 }
 
 // base ends with "/"
-func (s *session) restrictingSymlinkByFileInfo(base string, fi fs.FileInfo) (fs.FileInfo, wsfsprotocol.Timespec, error) {
+func (s *session) restrictingSymlinkByFileInfo(base string, fi fs.FileInfo, times timeval.Times) (fs.FileInfo, timeval.Times, error) {
 	target, err := os.Readlink(base + fi.Name())
 	if err != nil {
-		return fi, wsfsprotocol.Timespec{}, err
+		return fi, timeval.Times{}, err
 	}
 
 	if target[0] != '/' {
@@ -153,7 +158,7 @@ func (s *session) restrictingSymlinkByFileInfo(base string, fi fs.FileInfo) (fs.
 	}
 
 	if s.storage.Contains(target) {
-		return fi, timeval.MTimeFromFileInfo(fi), nil
+		return fi, times, nil
 	} else {
 		// We stat(base + fi.Name()) here rather stat(target)
 		// Consider this situation:
@@ -179,32 +184,29 @@ func ensureDirBase(path string) string {
 func (s *session) lookupDirent(dirBase string, dirent fs.DirEntry) (wdirent wsfsprotocol.Dirent, err error) {
 	wdirent.Name = dirent.Name()
 	entryPath := dirBase + dirent.Name()
-	fi, mtime, err := timeval.Stat(entryPath, false)
+	fi, times, err := timeval.Stat(entryPath, false)
 	if err != nil {
 		return
 	}
 	if fi.Mode()&fs.ModeSymlink != 0 {
-		fi, mtime, err = s.restrictingSymlinkByFileInfo(dirBase, fi)
+		fi, times, err = s.restrictingSymlinkByFileInfo(dirBase, fi, times)
 		if err != nil {
 			return
 		}
 	}
-	wdirent.Size = uint64(fi.Size())
-	wdirent.MTime = mtime
-	wdirent.Mode = uint32(fi.Mode())
-	wdirent.Owner = s.convOwner(fi)
+	wdirent.FI = makeWSFSFileInfo(fi, times, s.convOwner(fi))
 	return
 }
 
-func (s *session) getAttr(apath string) (fs.FileInfo, wsfsprotocol.Timespec, error) {
-	fi, mtime, err := timeval.Stat(apath, false)
+func (s *session) getAttr(apath string) (fs.FileInfo, timeval.Times, error) {
+	fi, times, err := timeval.Stat(apath, false)
 	if err != nil {
-		return nil, wsfsprotocol.Timespec{}, err
+		return nil, timeval.Times{}, err
 	}
 	if fi.Mode()&fs.ModeSymlink == 0 {
-		return fi, mtime, nil
+		return fi, times, nil
 	}
-	return s.restrictingSymlinkByFileInfo(filepath.Dir(apath)+"/", fi)
+	return s.restrictingSymlinkByFileInfo(filepath.Dir(apath)+"/", fi, times)
 }
 
 func (s *session) cmdReadDir(clientMark uint8, req wsfsprotocol.CmdReadDirStruct) {
@@ -242,9 +244,12 @@ func (s *session) cmdReadDir(clientMark uint8, req wsfsprotocol.CmdReadDirStruct
 			wdirent, lookupErr := s.lookupDirent(dirBase, dirent)
 			if lookupErr != nil {
 				wdirent = wsfsprotocol.Dirent{
-					Name:  dirent.Name(),
-					Mode:  uint32(os.ModeIrregular),
-					Owner: wsfsprotocol.OWNER_NN,
+					Name: dirent.Name(),
+					FI: wsfsprotocol.FileInfo{
+						Mode:  uint32(os.ModeIrregular),
+						Flags: wsfsprotocol.OWNER_NN,
+						NLink: 1,
+					},
 				}
 			}
 
@@ -275,13 +280,13 @@ func (s *session) cmdGetAttr(clientMark uint8, req wsfsprotocol.CmdGetAttrStruct
 	}
 	apath := s.storage.Path + lpath
 
-	fi, mtime, err := s.getAttr(apath)
+	fi, times, err := s.getAttr(apath)
 	if err != nil {
 		goto BAD
 	}
 	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
 		err = wsfsprotocol.RspGetAttr{
-			FI: makeWSFSFileInfo(fi, mtime, s.convOwner(fi)),
+			FI: makeWSFSFileInfo(fi, times, s.convOwner(fi)),
 		}.WriteAsWSMsg(
 			s.writer, &s.writeBuf)
 		s.writeDone(err)
@@ -295,9 +300,12 @@ func (s *session) lookupDirentSafe(dirBase string, entry fs.DirEntry) wsfsprotoc
 	wdirent, err := s.lookupDirent(dirBase, entry)
 	if err != nil {
 		return wsfsprotocol.Dirent{
-			Name:  entry.Name(),
-			Mode:  uint32(os.ModeIrregular),
-			Owner: wsfsprotocol.OWNER_NN,
+			Name: entry.Name(),
+			FI: wsfsprotocol.FileInfo{
+				Mode:  uint32(os.ModeIrregular),
+				Flags: wsfsprotocol.OWNER_NN,
+				NLink: 1,
+			},
 		}
 	}
 	return wdirent
@@ -353,7 +361,7 @@ func (s *session) preparePrefetchDir(dirBase string, entry fs.DirEntry) (*prefet
 // sequence visible to the client.  fs.DirEntry.IsDir may disagree with the
 // serialized mode when metadata lookup fails or a symlink is resolved.
 func appendPrefetchTarget(targets []fs.DirEntry, entry fs.DirEntry, dirent wsfsprotocol.Dirent) []fs.DirEntry {
-	if dirent.Mode&uint32(os.ModeDir) == 0 {
+	if dirent.FI.Mode&uint32(os.ModeDir) == 0 {
 		return targets
 	}
 	return append(targets, entry)

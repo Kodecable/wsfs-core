@@ -10,7 +10,6 @@ import (
 	"strings"
 	"sync/atomic"
 	"syscall"
-	"wsfs-core/internal/client/session"
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/share/wsfsunixconv"
 	"wsfs-core/internal/util"
@@ -104,16 +103,37 @@ func wsfsFileModeFromFuseMode(mode uint32) (r uint32) {
 }
 
 func attrFromFileInfo(path string, attr *fuse.Attr, fi *wsfsprotocol.FileInfo, fsIds *util.FsIds) {
-	attr.Ino = maphash.String(inodeHashSeed, path)
+	// Prefer the server-provided identity: it is derived from the backend
+	// inode and stays the same when the file is renamed, which keeps the
+	// kernel's dentry valid across revalidation lookups. Servers that cannot
+	// report one fall back to a path hash, which is only stable within this
+	// mount.
+	attr.Ino = fi.InoHash
+	if attr.Ino == 0 {
+		attr.Ino = maphash.String(inodeHashSeed, path)
+	}
 	attr.Size = fi.Size
-	attr.Atime = uint64(fi.MTime.Seconds)
-	attr.Ctime = uint64(fi.MTime.Seconds)
+
+	// atime and ctime are pass-through values when the server reports them;
+	// otherwise clients keep the previous behaviour of using mtime.
+	atime, ctime := fi.MTime, fi.MTime
+	if fi.Flags&wsfsprotocol.TIME_ATIME != 0 {
+		atime = fi.ATime
+	}
+	if fi.Flags&wsfsprotocol.TIME_CTIME != 0 {
+		ctime = fi.CTime
+	}
+	attr.Atime = uint64(atime.Seconds)
+	attr.Ctime = uint64(ctime.Seconds)
 	attr.Mtime = uint64(fi.MTime.Seconds)
-	attr.Atimensec = uint32(fi.MTime.Nanoseconds)
-	attr.Ctimensec = uint32(fi.MTime.Nanoseconds)
+	attr.Atimensec = uint32(atime.Nanoseconds)
+	attr.Ctimensec = uint32(ctime.Nanoseconds)
 	attr.Mtimensec = uint32(fi.MTime.Nanoseconds)
 	attr.Mode = wsfsFileModeToFuseMode(fi.Mode)
-	attr.Nlink = 1
+	attr.Nlink = fi.NLink
+	if attr.Nlink == 0 {
+		attr.Nlink = 1
+	}
 	attr.Blksize = fsBlockSize
 
 	attr.Blocks = uint64(fi.Size / 512)
@@ -121,7 +141,7 @@ func attrFromFileInfo(path string, attr *fuse.Attr, fi *wsfsprotocol.FileInfo, f
 		attr.Blocks += 1
 	}
 
-	switch fi.Owner {
+	switch fi.Flags & wsfsprotocol.OWNER_MASK {
 	case wsfsprotocol.OWNER_NN:
 		attr.Uid = fsIds.OtherUid
 		attr.Gid = fsIds.OtherGid
@@ -137,20 +157,25 @@ func attrFromFileInfo(path string, attr *fuse.Attr, fi *wsfsprotocol.FileInfo, f
 	}
 }
 
-func attrFromDirItem(path string, attr *fuse.Attr, di *session.DirItem, fsIds *util.FsIds) {
-	attrFromFileInfo(path, attr, &wsfsprotocol.FileInfo{
-		Size:  di.Size,
-		MTime: di.MTime,
-		Mode:  di.Mode,
-		Owner: di.Owner,
-	}, fsIds)
+// genFromFileInfo derives the StableAttr generation from the birth time when
+// the server reports one: a deleted object whose inode number is reused gets a
+// different generation, so the kernel cannot mistake it for the old object.
+func genFromFileInfo(fi *wsfsprotocol.FileInfo) uint64 {
+	if fi.Flags&wsfsprotocol.TIME_BTIME == 0 {
+		return 1
+	}
+	gen := uint64(fi.BTime.Seconds) ^ uint64(fi.BTime.Nanoseconds)<<32
+	if gen == 0 {
+		return 1
+	}
+	return gen
 }
 
-func idFromStat(attr *fuse.Attr) fusefs.StableAttr {
+func idFromStat(attr *fuse.Attr, fi *wsfsprotocol.FileInfo) fusefs.StableAttr {
 	return fusefs.StableAttr{
 		Mode: attr.Mode,
 		Ino:  attr.Ino,
-		Gen:  1,
+		Gen:  genFromFileInfo(fi),
 	}
 }
 
@@ -159,24 +184,25 @@ var _ = (fusefs.NodeLookuper)((*fsNode)(nil))
 func (n *fsNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*fusefs.Inode, syscall.Errno) {
 	p := filepath.Join(n.path(), name)
 
+	var fi wsfsprotocol.FileInfo
 	item, timeoutDelta, ok := lookupDirCache(&n.dirCache, name)
 	if ok {
 		//log.Debug().Str("Path", p).Msg("Lookup cached entry")
 		out.SetAttrTimeout(timeoutDelta)
 		out.SetEntryTimeout(timeoutDelta)
-		if item != nil {
-			attrFromDirItem(p, &out.Attr, item, &n.fsdata.fsIds)
-		} else {
+		if item == nil {
 			return nil, syscall.ENOENT
 		}
+		fi = item.FI
 	} else {
 		//log.Debug().Str("Path", p).Msg("Lookup entry")
-		fi, code := n.fsdata.session.CmdGetAttr(p)
+		var code uint8
+		fi, code = n.fsdata.session.CmdGetAttr(p)
 		if code != wsfsprotocol.ErrorOK {
 			return nil, errnoFromCode(code)
 		}
-		attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
 	}
+	attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
 
 	node := n.fsdata.NewNode()
 	childNode := node.(*fsNode)
@@ -187,16 +213,11 @@ func (n *fsNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 			subDirCache(&childNode.dirCache, item.Child, &n.dirCache)
 		} else if item.Data != nil {
 			subDataCache(&childNode.dataCache, item.Data, &n.dirCache)
-			subAttrCache(&childNode.attrCache, wsfsprotocol.FileInfo{
-				Size:  item.Size,
-				MTime: item.MTime,
-				Mode:  item.Mode,
-				Owner: item.Owner,
-			}, &n.dirCache)
+			subAttrCache(&childNode.attrCache, fi, &n.dirCache)
 		}
 	}
 
-	ch := n.NewInode(ctx, node, idFromStat(&out.Attr))
+	ch := n.NewInode(ctx, node, idFromStat(&out.Attr, &fi))
 	if ch == nil {
 		log.Error().Str("Path", p).Msg("NewInode returned nil in Lookup")
 		return nil, syscall.EIO
@@ -348,7 +369,10 @@ var _ = (fusefs.NodeOpener)((*fsNode)(nil))
 func (n *fsNode) Open(_ context.Context, flags uint32) (fh fusefs.FileHandle, fuseFlags uint32, errno syscall.Errno) {
 	if flags == uint32(os.O_RDONLY) {
 		if _, ok := getDataCache(&n.dataCache); ok {
-			//log.Debug().Str("Path", n.path()).Msg("Open cached")
+			// Reads served from the memory cache do not update atime. Only
+			// reads that reach the server let the backing filesystem update
+			// it, which keeps cached reads cheap; modern systems care little
+			// about atime.
 			return nil, 0, fusefs.OK
 		}
 	}
@@ -422,6 +446,7 @@ var _ = (fusefs.NodeReader)((*fsNode)(nil))
 
 func (n *fsNode) Read(_ context.Context, f fusefs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
 	if f == nil {
+		// See Open: a cache hit does not update atime.
 		data, _ := getDataCache(&n.dataCache)
 		return fuse.ReadResultData(data[off:]), fusefs.OK
 	}
@@ -544,19 +569,26 @@ func (n *fsNode) Setattr(ctx context.Context, f fusefs.FileHandle, in *fuse.SetA
 	flag |= wsfsprotocol.SETATTR_OWNER
 	if uid, ok := in.GetUID(); ok {
 		if uid == n.fsdata.fsIds.Uid {
-			fi.Owner += 1
+			fi.Flags |= wsfsprotocol.OWNER_UN
 		}
 	} else if orig.Uid == n.fsdata.fsIds.Uid {
-		fi.Owner += 1
+		fi.Flags |= wsfsprotocol.OWNER_UN
 	}
 	if gid, ok := in.GetGID(); ok {
 		if gid == n.fsdata.fsIds.Gid {
-			fi.Owner += 2
+			fi.Flags |= wsfsprotocol.OWNER_NG
 		}
 	} else if orig.Gid == n.fsdata.fsIds.Gid {
-		fi.Owner += 2
+		fi.Flags |= wsfsprotocol.OWNER_NG
 	}
 
+	if atime, ok := in.GetATime(); ok {
+		flag |= wsfsprotocol.SETATTR_ATIME
+		fi.ATime = wsfsprotocol.Timespec{
+			Seconds:     atime.Unix(),
+			Nanoseconds: int64(atime.Nanosecond()),
+		}
+	}
 	if mtime, ok := in.GetMTime(); ok {
 		flag |= wsfsprotocol.SETATTR_MTIME
 		fi.MTime = wsfsprotocol.Timespec{
@@ -576,11 +608,14 @@ func (n *fsNode) Setattr(ctx context.Context, f fusefs.FileHandle, in *fuse.SetA
 	} else {
 		code = n.fsdata.session.CmdSetAttr(n.path(), flag, fi)
 	}
-	if code == wsfsprotocol.ErrorOK {
-		wipeDataCache(&n.dataCache)
-		wipeAttrCache(&n.attrCache)
+	if code != wsfsprotocol.ErrorOK {
+		return errnoFromCode(code)
 	}
-	return errnoFromCode(code)
+	wipeDataCache(&n.dataCache)
+	wipeAttrCache(&n.attrCache)
+	// Report the new attributes back to the kernel; the bridge does not
+	// request them on its own.
+	return n.Getattr(ctx, f, out)
 }
 
 var _ = (fusefs.NodeMknoder)((*fsNode)(nil))

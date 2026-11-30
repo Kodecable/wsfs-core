@@ -25,3 +25,34 @@ func StatFallback(path string, followSymlink bool) (fs.FileInfo, error) {
 	}
 	return os.Lstat(path)
 }
+
+// SetPathTimes updates the access and/or modification time of path. A nil
+// timestamp leaves that value unchanged.
+func SetPathTimes(path string, atime, mtime *wsfsprotocol.Timespec) error {
+	if atime == nil && mtime == nil {
+		return nil
+	}
+	if atime == nil || mtime == nil {
+		fi, err := StatFallback(path, true)
+		if err != nil {
+			return err
+		}
+		atime, mtime = fillMissingTimes(timesFromFileInfo(fi), atime, mtime)
+	}
+	return setPathTimes(path, *atime, *mtime)
+}
+
+// fillMissingTimes substitutes the current value of a timestamp that the
+// caller wants to leave unchanged.
+func fillMissingTimes(cur Times, atime, mtime *wsfsprotocol.Timespec) (*wsfsprotocol.Timespec, *wsfsprotocol.Timespec) {
+	if cur.Flags&wsfsprotocol.TIME_ATIME == 0 {
+		cur.ATime = cur.MTime
+	}
+	if atime == nil {
+		atime = &cur.ATime
+	}
+	if mtime == nil {
+		mtime = &cur.MTime
+	}
+	return atime, mtime
+}

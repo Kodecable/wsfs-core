@@ -175,11 +175,11 @@ func GetCmdWriteStructRequiredSize(d CmdWriteStruct) int {
 }
 
 func GetDirentRequiredSize(d Dirent) int {
-	return len(d.Name) + GetTimespecRequiredSize(d.MTime) + 15
+	return len(d.Name) + GetFileInfoRequiredSize(d.FI) + 2
 }
 
 func GetFileInfoRequiredSize(d FileInfo) int {
-	return GetTimespecRequiredSize(d.MTime) + 13
+	return GetTimespecRequiredSize(d.MTime) + GetTimespecRequiredSize(d.ATime) + GetTimespecRequiredSize(d.CTime) + GetTimespecRequiredSize(d.BTime) + 25
 }
 
 func GetFileLockInfoRequiredSize(d FileLockInfo) int {
@@ -1709,17 +1709,11 @@ func appendDirent(d Dirent, scratch []byte) (out []byte, payload []byte, err err
 	}
 	out = binary.LittleEndian.AppendUint16(out, uint16(len(d.Name)))
 	out = append(out, d.Name...)
-	// Size uint64
-	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
-	// MTime Timespec
-	out, _, err = appendTimespec(d.MTime, out)
+	// FI FileInfo
+	out, _, err = appendFileInfo(d.FI, out)
 	if err != nil {
 		return nil, nil, err
 	}
-	// Mode uint32
-	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
-	// Owner uint8
-	out = append(out, byte(d.Owner))
 	return out, payload, nil
 }
 
@@ -1756,15 +1750,34 @@ func appendFileInfo(d FileInfo, scratch []byte) (out []byte, payload []byte, err
 	out = scratch
 	// Size uint64
 	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	// Mode uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
+	// Flags FileInfoFlags
+	out = append(out, byte(d.Flags))
+	// NLink uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.NLink))
+	// InoHash uint64
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.InoHash))
 	// MTime Timespec
 	out, _, err = appendTimespec(d.MTime, out)
 	if err != nil {
 		return nil, nil, err
 	}
-	// Mode uint32
-	out = binary.LittleEndian.AppendUint32(out, uint32(d.Mode))
-	// Owner uint8
-	out = append(out, byte(d.Owner))
+	// ATime Timespec
+	out, _, err = appendTimespec(d.ATime, out)
+	if err != nil {
+		return nil, nil, err
+	}
+	// CTime Timespec
+	out, _, err = appendTimespec(d.CTime, out)
+	if err != nil {
+		return nil, nil, err
+	}
+	// BTime Timespec
+	out, _, err = appendTimespec(d.BTime, out)
+	if err != nil {
+		return nil, nil, err
+	}
 	return out, payload, nil
 }
 
@@ -3474,48 +3487,48 @@ func ReadCmdWriteStructFromReader(d *CmdWriteStruct, r io.Reader) error {
 }
 
 func ReadDirentFromReader(d *Dirent, r io.Reader) error {
-	var buf [8]byte
 	// Name string
 	if err := ReadStrFromReader(r, &d.Name); err != nil {
 		return err
 	}
-	// Size uint64
-	// MTime Timespec
-	if _, err := io.ReadFull(r, buf[:8]); err != nil {
+	// FI FileInfo
+	if err := ReadFileInfoFromReader(&d.FI, r); err != nil {
 		return err
 	}
-	d.Size = (uint64)(binary.LittleEndian.Uint64(buf[0:]))
-	if err := ReadTimespecFromReader(&d.MTime, r); err != nil {
-		return err
-	}
-	// Mode uint32
-	// Owner uint8
-	if _, err := io.ReadFull(r, buf[:5]); err != nil {
-		return err
-	}
-	d.Mode = (uint32)(binary.LittleEndian.Uint32(buf[0:]))
-	d.Owner = (uint8)(buf[4])
 	return nil
 }
 
 func ReadFileInfoFromReader(d *FileInfo, r io.Reader) error {
-	var buf [8]byte
+	var buf [25]byte
 	// Size uint64
+	// Mode uint32
+	// Flags FileInfoFlags
+	// NLink uint32
+	// InoHash uint64
 	// MTime Timespec
-	if _, err := io.ReadFull(r, buf[:8]); err != nil {
+	if _, err := io.ReadFull(r, buf[:25]); err != nil {
 		return err
 	}
 	d.Size = (uint64)(binary.LittleEndian.Uint64(buf[0:]))
+	d.Mode = (uint32)(binary.LittleEndian.Uint32(buf[8:]))
+	d.Flags = (FileInfoFlags)(buf[12])
+	d.NLink = (uint32)(binary.LittleEndian.Uint32(buf[13:]))
+	d.InoHash = (uint64)(binary.LittleEndian.Uint64(buf[17:]))
 	if err := ReadTimespecFromReader(&d.MTime, r); err != nil {
 		return err
 	}
-	// Mode uint32
-	// Owner uint8
-	if _, err := io.ReadFull(r, buf[:5]); err != nil {
+	// ATime Timespec
+	if err := ReadTimespecFromReader(&d.ATime, r); err != nil {
 		return err
 	}
-	d.Mode = (uint32)(binary.LittleEndian.Uint32(buf[0:]))
-	d.Owner = (uint8)(buf[4])
+	// CTime Timespec
+	if err := ReadTimespecFromReader(&d.CTime, r); err != nil {
+		return err
+	}
+	// BTime Timespec
+	if err := ReadTimespecFromReader(&d.BTime, r); err != nil {
+		return err
+	}
 	return nil
 }
 

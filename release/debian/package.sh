@@ -16,6 +16,9 @@ Build native Debian packages from build/wsfs-linux-* artifacts.
 Options:
   -v VERSION    Package version, required
   -a ARCHES     Comma-separated build arches: 386,amd64,arm,arm64 or all
+                (default all: package every wsfs-linux-* artifact present
+                in the build directory, skipping arches without a Debian
+                architecture)
   -b DIR        Build artifact directory (default ../build)
   -w DIR        Work directory (default release/work/debian)
   -o DIR        Output directory (default release/output)
@@ -71,7 +74,22 @@ release_prepare_dir "${work_dir}"
 
 declare -a build_arches=()
 if [[ "${arch_arg}" == "all" ]]; then
-    build_arches=(386 amd64 arm arm64)
+    # Package whatever build.sh produced. Artifacts that have no Debian
+    # architecture (amd64v3) are skipped, so dropping a target from build.sh
+    # does not require a change here.
+    for binary in "${build_dir}"/wsfs-linux-*; do
+        [[ -f "${binary}" ]] || continue
+        build_arch="${binary##*/wsfs-linux-}"
+        case "${build_arch}" in
+            386|amd64|arm|arm64)
+                build_arches+=("${build_arch}")
+                ;;
+            *)
+                echo "skipping ${binary##*/}: no Debian architecture for ${build_arch}" >&2
+                ;;
+        esac
+    done
+    [[ ${#build_arches[@]} -gt 0 ]] || release_die "no packageable linux build artifacts found in ${build_dir}"
 else
     IFS=',' read -r -a build_arches <<< "${arch_arg}"
 fi

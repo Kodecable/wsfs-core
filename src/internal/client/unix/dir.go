@@ -26,8 +26,8 @@ func (d *dirListStream) HasNext() bool {
 func (d *dirListStream) Next() (e fuse.DirEntry, err syscall.Errno) {
 	err = syscall.Errno(0)
 	e.Name = d.items[0].Name
-	e.Mode = d.items[0].Mode
-	e.Ino = 0
+	e.Mode = d.items[0].FI.Mode
+	e.Ino = d.items[0].FI.InoHash
 	d.items = d.items[1:]
 	return
 }

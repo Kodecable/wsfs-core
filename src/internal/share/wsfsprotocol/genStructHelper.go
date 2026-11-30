@@ -44,6 +44,11 @@ func (info *structInfo) hasBytesField() bool {
 }
 
 var (
+	// namedTypes maps a named scalar type to the builtin type it is defined
+	// from, so that a protocol type such as FileInfoFlags uint8 is encoded
+	// exactly like its underlying type.
+	namedTypes = map[string]string{}
+
 	inputFile  = "struct.go"
 	outputFile = "structHelper"
 	buildTag   string
@@ -77,6 +82,11 @@ func parseStructInfos(srcPath string) error {
 
 		structType, ok := typeSpec.Type.(*ast.StructType)
 		if !ok {
+			if ident, ok := typeSpec.Type.(*ast.Ident); ok {
+				if _, ok := builtinTypesSize[ident.Name]; ok {
+					namedTypes[typeSpec.Name.Name] = ident.Name
+				}
+			}
 			return true
 		}
 
@@ -140,6 +150,19 @@ func validateMessageLayouts() error {
 	return nil
 }
 
+// podSize returns the encoded size of a scalar field type, resolving named
+// scalar types to their underlying type.
+func podSize(typeName string) (uint64, bool) {
+	if size, ok := builtinTypesSize[typeName]; ok {
+		return size, true
+	}
+	if base, ok := namedTypes[typeName]; ok {
+		size, ok := builtinTypesSize[base]
+		return size, ok
+	}
+	return 0, false
+}
+
 var builtinTypesSize = map[string]uint64{
 	"uint8":  1,
 	"uint16": 2,
@@ -163,7 +186,7 @@ func analyzeStructInfoPODSize() (n int) {
 
 		size := 0
 		for _, field := range info.Fields {
-			if bs, ok := builtinTypesSize[field.Type]; ok {
+			if bs, ok := podSize(field.Type); ok {
 				size += int(bs)
 			} else if si, ok := structInfos[field.Type]; ok && si.PODSize >= 0 {
 				size += si.PODSize
@@ -185,7 +208,7 @@ func analyzeStructInfoBufSize() {
 		history := 0
 		size := 0
 		for _, field := range info.Fields {
-			if bs, ok := builtinTypesSize[field.Type]; bs != 0 && ok {
+			if bs, ok := podSize(field.Type); bs != 0 && ok {
 				size += int(bs)
 			} else {
 				history = max(size, history)
@@ -205,7 +228,7 @@ func genGetRequiredSize(buf *bytes.Buffer) error {
 		constSize := 0
 
 		for _, field := range info.Fields {
-			if bs, ok := builtinTypesSize[field.Type]; ok {
+			if bs, ok := podSize(field.Type); ok {
 				if bs != 0 {
 					constSize += int(bs)
 				} else {
@@ -236,7 +259,7 @@ func genWriteAsWSMsg(buf *bytes.Buffer) error {
 		for _, field := range info.Fields {
 			fmt.Fprintf(buf, "// %s %s\n", field.Name, field.Type)
 
-			if bs, ok := builtinTypesSize[field.Type]; bs != 0 && ok {
+			if bs, ok := podSize(field.Type); bs != 0 && ok {
 				if bs == 1 {
 					fmt.Fprintf(buf, "out = append(out, byte(d.%s))\n", field.Name)
 				} else {
@@ -303,7 +326,7 @@ func genReadFromReader(buf *bytes.Buffer) error {
 		for i, field := range info.Fields {
 			fmt.Fprintf(buf, "// %s %s\n", field.Name, field.Type)
 
-			if bs, ok := builtinTypesSize[field.Type]; bs != 0 && ok {
+			if bs, ok := podSize(field.Type); bs != 0 && ok {
 				if unsafeMode {
 					fmt.Fprintf(buf, "if _, err := io.ReadFull(r, unsafe.Slice((*byte)(unsafe.Pointer(&d.%s)), %d)); err != nil {\n", field.Name, bs)
 					fmt.Fprintf(buf, "return err\n")
@@ -377,7 +400,7 @@ func genReadWithBufferFromReader(buf *bytes.Buffer) error {
 		for i, field := range info.Fields {
 			fmt.Fprintf(buf, "// %s %s\n", field.Name, field.Type)
 
-			if bs, ok := builtinTypesSize[field.Type]; bs != 0 && ok {
+			if bs, ok := podSize(field.Type); bs != 0 && ok {
 				if unsafeMode {
 					fmt.Fprintf(buf, "if _, err := io.ReadFull(r, unsafe.Slice((*byte)(unsafe.Pointer(&d.%s)), %d)); err != nil {\n", field.Name, bs)
 					fmt.Fprintf(buf, "return err\n")

@@ -8,19 +8,32 @@ type Timespec struct {
 	Nanoseconds int64
 }
 
+// FileInfoFlags carries the owner relation and the timestamp validity of a
+// FileInfo.
+type FileInfoFlags uint8
+
+// FileInfo describes one filesystem object. Flags holds the owner relation in
+// its low bits and the timestamp validity bits above them. InoHash is the
+// identity hint described by the protocol specification. NLink is the number
+// of directory entries that refer to the object.
 type FileInfo struct {
-	Size  uint64
-	MTime Timespec
-	Mode  uint32
-	Owner uint8
+	Size    uint64
+	Mode    uint32
+	Flags   FileInfoFlags
+	NLink   uint32
+	InoHash uint64
+	MTime   Timespec
+	ATime   Timespec
+	CTime   Timespec
+	BTime   Timespec
 }
 
+// Dirent is one directory entry. It carries the same metadata as FileInfo so
+// that readdirplus replies and directory prefetches can serve lookups and
+// getattr without further requests.
 type Dirent struct {
-	Name  string
-	Size  uint64
-	MTime Timespec
-	Mode  uint32
-	Owner uint8
+	Name string
+	FI   FileInfo
 }
 
 type FileLockInfo struct {

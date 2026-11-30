@@ -118,3 +118,45 @@ func appendLE64(b []byte, v uint64) []byte {
 	binary.LittleEndian.PutUint64(encoded[:], v)
 	return append(b, encoded[:]...)
 }
+
+func TestFileInfoDirentRoundtrip(t *testing.T) {
+	fi := FileInfo{
+		Size:    0x1122334455667788,
+		Mode:    0x41ed,
+		Flags:   OWNER_UG | TIME_ATIME | TIME_BTIME | TIME_CTIME,
+		NLink:   3,
+		InoHash: 0xdeadbeefcafebabe,
+		MTime:   Timespec{Seconds: 100, Nanoseconds: 1},
+		ATime:   Timespec{Seconds: 200, Nanoseconds: 2},
+		CTime:   Timespec{Seconds: 300, Nanoseconds: 3},
+		BTime:   Timespec{Seconds: 400, Nanoseconds: 4},
+	}
+
+	buf := util.NewBuffer(GetFileInfoRequiredSize(fi))
+	if err := fi.WriteToBuffer(buf); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := buf.Written(), GetFileInfoRequiredSize(fi); got != want {
+		t.Fatalf("encoded size = %d, want %d", got, want)
+	}
+	var decodedFI FileInfo
+	if err := ReadFileInfoFromReader(&decodedFI, bytes.NewReader(buf.Bytes[:buf.Written()])); err != nil {
+		t.Fatal(err)
+	}
+	if decodedFI != fi {
+		t.Fatalf("FileInfo roundtrip = %+v, want %+v", decodedFI, fi)
+	}
+
+	d := Dirent{Name: "entry", FI: fi}
+	buf = util.NewBuffer(GetDirentRequiredSize(d))
+	if err := d.WriteToBuffer(buf); err != nil {
+		t.Fatal(err)
+	}
+	var decodedDirent Dirent
+	if err := ReadDirentFromReader(&decodedDirent, bytes.NewReader(buf.Bytes[:buf.Written()])); err != nil {
+		t.Fatal(err)
+	}
+	if decodedDirent.Name != d.Name || decodedDirent.FI != fi {
+		t.Fatalf("Dirent roundtrip = %+v, want %+v", decodedDirent, d)
+	}
+}

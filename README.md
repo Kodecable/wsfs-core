@@ -39,6 +39,7 @@ wsfs mount wsfs://localhost:20001 /mnt/wsfs
 - [Installation Guide](doc/installation.md)
 - [Usage Guide](doc/usage.md)
 - [Technical Details](doc/technical.md)
+- [Protocol Specification](doc/wsfs-protocol.md)
 - [Configuration Example](doc/server-config-example.toml)
 - [Systemd Service](doc/server-config-example.service)
 
