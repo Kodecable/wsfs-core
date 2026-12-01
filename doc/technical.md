@@ -256,7 +256,7 @@ The Unix mount client preserves the setuid, setgid, and sticky bits when transla
 
 ## Protocol
 
-The complete wire format is specified in [wsfs-protocol.md](wsfs-protocol.md).
+The complete wire format is specified in [protocol.md](protocol.md).
 
 ### Timestamps and Object Identity
 
