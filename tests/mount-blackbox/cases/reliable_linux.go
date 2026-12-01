@@ -15,6 +15,7 @@ import (
 func init() {
 	cases = append(cases, testCase{
 		name:          "reliable_rename_setxattr_after_reconnect",
+		advanced:      true,
 		run:           reliableRenameSetxattrAfterReconnect,
 		verifyStorage: verifyStorageReliableRenameSetxattrAfterReconnect,
 	})
