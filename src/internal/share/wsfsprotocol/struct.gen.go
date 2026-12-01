@@ -42,6 +42,10 @@ func readAllToBuffer(r io.Reader, dataBuf []byte) ([]byte, error) {
 	return nil, err
 }
 
+func GetCmdAdvanceReliableCursorStructRequiredSize(d CmdAdvanceReliableCursorStruct) int {
+	return 4
+}
+
 func GetCmdAllocateStructRequiredSize(d CmdAllocateStruct) int {
 	return 24
 }
@@ -68,6 +72,10 @@ func GetCmdGetAttrStructRequiredSize(d CmdGetAttrStruct) int {
 
 func GetCmdGetFileLockStructRequiredSize(d CmdGetFileLockStruct) int {
 	return GetFileLockInfoRequiredSize(d.FileLock) + 4
+}
+
+func GetCmdGetReliableResponseStructRequiredSize(d CmdGetReliableResponseStruct) int {
+	return 0
 }
 
 func GetCmdGetXAttrStructRequiredSize(d CmdGetXAttrStruct) int {
@@ -183,7 +191,11 @@ func GetFileInfoRequiredSize(d FileInfo) int {
 }
 
 func GetFileLockInfoRequiredSize(d FileLockInfo) int {
-	return 18
+	return 27
+}
+
+func GetRspAdvanceReliableCursorRequiredSize(d RspAdvanceReliableCursor) int {
+	return 0
 }
 
 func GetRspAllocateRequiredSize(d RspAllocate) int {
@@ -254,6 +266,10 @@ func GetRspReadLinkRequiredSize(d RspReadLink) int {
 	return len(d.TargetPath) + 2
 }
 
+func GetRspReliableResponseRequiredSize(d RspReliableResponse) int {
+	return len(d.Data) + 0
+}
+
 func GetRspRemoveRequiredSize(d RspRemove) int {
 	return 0
 }
@@ -316,6 +332,42 @@ func GetRspWriteStreamCloseRequiredSize(d RspWriteStreamClose) int {
 
 func GetTimespecRequiredSize(d Timespec) int {
 	return 16
+}
+
+func appendCmdAdvanceReliableCursorStruct(d CmdAdvanceReliableCursorStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Target uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.Target))
+	return out, payload, nil
+}
+
+func (d CmdAdvanceReliableCursorStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdAdvanceReliableCursorStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdAdvanceReliableCursorStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdAdvanceReliableCursorStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdAdvanceReliableCursorStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
 }
 
 func appendCmdAllocateStruct(d CmdAllocateStruct, scratch []byte) (out []byte, payload []byte, err error) {
@@ -594,6 +646,40 @@ func (d CmdGetFileLockStruct) WriteToBuffer(buf *util.Buffer) error {
 	}
 	start := buf.Written()
 	out, payload, err := appendCmdGetFileLockStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdGetReliableResponseStruct(d CmdGetReliableResponseStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d CmdGetReliableResponseStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdGetReliableResponseStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdGetReliableResponseStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdGetReliableResponseStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdGetReliableResponseStruct(d, buf.Bytes[:start])
 	if err != nil {
 		return err
 	}
@@ -1820,6 +1906,10 @@ func appendFileLockInfo(d FileLockInfo, scratch []byte) (out []byte, payload []b
 	out = binary.LittleEndian.AppendUint64(out, uint64(d.Start))
 	// Size uint64
 	out = binary.LittleEndian.AppendUint64(out, uint64(d.Size))
+	// Owner uint64
+	out = binary.LittleEndian.AppendUint64(out, uint64(d.Owner))
+	// Domain uint8
+	out = append(out, byte(d.Domain))
 	return out, payload, nil
 }
 
@@ -1841,6 +1931,40 @@ func (d FileLockInfo) WriteToBuffer(buf *util.Buffer) error {
 	}
 	start := buf.Written()
 	out, payload, err := appendFileLockInfo(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendRspAdvanceReliableCursor(d RspAdvanceReliableCursor, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	return out, payload, nil
+}
+
+func (d RspAdvanceReliableCursor) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspAdvanceReliableCursor(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspAdvanceReliableCursor) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspAdvanceReliableCursorRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspAdvanceReliableCursor(d, buf.Bytes[:start])
 	if err != nil {
 		return err
 	}
@@ -2472,6 +2596,42 @@ func (d RspReadLink) WriteToBuffer(buf *util.Buffer) error {
 	return err
 }
 
+func appendRspReliableResponse(d RspReliableResponse, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// Data []byte
+	payload = d.Data
+	return out, payload, nil
+}
+
+func (d RspReliableResponse) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspReliableResponse(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspReliableResponse) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspReliableResponseRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspReliableResponse(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
 func appendRspRemove(d RspRemove, scratch []byte) (out []byte, payload []byte, err error) {
 	out = scratch
 	return out, payload, nil
@@ -3028,6 +3188,16 @@ func (d Timespec) WriteToBuffer(buf *util.Buffer) error {
 	return err
 }
 
+func ReadCmdAdvanceReliableCursorStructFromReader(d *CmdAdvanceReliableCursorStruct, r io.Reader) error {
+	var buf [4]byte
+	// Target uint32
+	if _, err := io.ReadFull(r, buf[:4]); err != nil {
+		return err
+	}
+	d.Target = (uint32)(binary.LittleEndian.Uint32(buf[0:]))
+	return nil
+}
+
 func ReadCmdAllocateStructFromReader(d *CmdAllocateStruct, r io.Reader) error {
 	var buf [24]byte
 	// FD uint32
@@ -3117,6 +3287,10 @@ func ReadCmdGetFileLockStructFromReader(d *CmdGetFileLockStruct, r io.Reader) er
 	if err := ReadFileLockInfoFromReader(&d.FileLock, r); err != nil {
 		return err
 	}
+	return nil
+}
+
+func ReadCmdGetReliableResponseStructFromReader(d *CmdGetReliableResponseStruct, r io.Reader) error {
 	return nil
 }
 
@@ -3533,18 +3707,26 @@ func ReadFileInfoFromReader(d *FileInfo, r io.Reader) error {
 }
 
 func ReadFileLockInfoFromReader(d *FileLockInfo, r io.Reader) error {
-	var buf [18]byte
+	var buf [27]byte
 	// Type uint8
 	// Whence uint8
 	// Start uint64
 	// Size uint64
-	if _, err := io.ReadFull(r, buf[:18]); err != nil {
+	// Owner uint64
+	// Domain uint8
+	if _, err := io.ReadFull(r, buf[:27]); err != nil {
 		return err
 	}
 	d.Type = (uint8)(buf[0])
 	d.Whence = (uint8)(buf[1])
 	d.Start = (uint64)(binary.LittleEndian.Uint64(buf[2:]))
 	d.Size = (uint64)(binary.LittleEndian.Uint64(buf[10:]))
+	d.Owner = (uint64)(binary.LittleEndian.Uint64(buf[18:]))
+	d.Domain = (uint8)(buf[26])
+	return nil
+}
+
+func ReadRspAdvanceReliableCursorFromReader(d *RspAdvanceReliableCursor, r io.Reader) error {
 	return nil
 }
 
@@ -3679,6 +3861,16 @@ func ReadRspReadDirFromReader(d *RspReadDir, r io.Reader) error {
 func ReadRspReadLinkFromReader(d *RspReadLink, r io.Reader) error {
 	// TargetPath string
 	if err := ReadStrFromReader(r, &d.TargetPath); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ReadRspReliableResponseFromReader(d *RspReliableResponse, r io.Reader) error {
+	// Data []byte
+	var err error
+	d.Data, err = io.ReadAll(r)
+	if err != nil {
 		return err
 	}
 	return nil
@@ -3913,6 +4105,16 @@ func ReadRspReadAtFromReaderWithBuffer(d *RspReadAt, r io.Reader, dataBuf []byte
 }
 
 func ReadRspReadDirFromReaderWithBuffer(d *RspReadDir, r io.Reader, dataBuf []byte) error {
+	// Data []byte
+	var err error
+	d.Data, err = readAllToBuffer(r, dataBuf)
+	if err != nil {
+		return err
+	}
+	return nil
+}
+
+func ReadRspReliableResponseFromReaderWithBuffer(d *RspReliableResponse, r io.Reader, dataBuf []byte) error {
 	// Data []byte
 	var err error
 	d.Data, err = readAllToBuffer(r, dataBuf)

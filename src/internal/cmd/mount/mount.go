@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 	"wsfs-core/internal/client"
-	clientSession "wsfs-core/internal/client/session"
 	cmdexit "wsfs-core/internal/cmd/exit"
 	cmdflags "wsfs-core/internal/cmd/flags"
 	cmdpassword "wsfs-core/internal/cmd/password"
@@ -22,7 +21,6 @@ import (
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
 	"github.com/spf13/cobra"
-	"github.com/thediveo/enumflag"
 )
 
 var (
@@ -41,7 +39,6 @@ var (
 	logLevel           zerolog.Level = zerolog.InfoLevel
 	certHash           string
 	passwordSource     string
-	flockMode          clientSession.FlockMode
 	xattrPrefixes      []string
 	disableXAttrAppend bool
 	debugPprofAddress  string
@@ -128,7 +125,6 @@ var MountCmd = &cobra.Command{
 			EnableFuseLog:      false,
 			FuseFsName:         inputedEndpoint.Host,
 			FsIds:              fsIds,
-			FlockMode:          flockMode,
 			AllowedXAttrPrefix: xattrPrefixes,
 			DisableXAttrAppend: disableXAttrAppend,
 		}
@@ -180,12 +176,8 @@ func init() {
 	cmdflags.AddPasswordFlag(MountCmd.Flags(), &passwordSource)
 	MountCmd.Flags().StringArrayVar(&xattrPrefixes, "xattr-prefix", nil, "Allow xattr names with this prefix; may be repeated")
 	MountCmd.Flags().BoolVar(&disableXAttrAppend, "disable-xattr-append", false, "Return ERANGE instead of splitting oversized xattr writes")
-	MountCmd.Flags().VarP(
-		enumflag.New(&flockMode, "MODE", map[clientSession.FlockMode][]string{
-			clientSession.FlockModeOFD:         {"ofd"},
-			clientSession.FlockModeUnsupported: {"unsupported"},
-			clientSession.FlockModeNoop:        {"noop"},
-		}, enumflag.EnumCaseInsensitive),
-		"flock", "",
-		"BSD flock handling on Unix: 'ofd' maps to whole-file OFD locks, 'unsupported' returns ENOTSUP, 'noop' succeeds without locking")
+	// BSD flock is always forwarded to the server now. The option is kept so
+	// that existing scripts keep working; its value is ignored.
+	MountCmd.Flags().String("flock", "", "Deprecated: BSD flock is always forwarded to the server, this option is ignored")
+	_ = MountCmd.Flags().MarkDeprecated("flock", "BSD flock is always forwarded to the server")
 }

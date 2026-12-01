@@ -594,24 +594,24 @@ func (s *session) writeRspWriteStreamClose(clientMark uint8, written uint64) {
 
 func (s *session) cmdSetXAttr(clientMark uint8, req wsfsprotocol.CmdSetXAttrStruct) {
 	if !util.IsUrlValid(req.Path) {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
+		s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
 	if req.Key == "" || strings.IndexByte(req.Key, 0) >= 0 {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad xattr key")
+		s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "bad xattr key")
 		return
 	}
 	if !s.isXAttrKeyAllowed(req.Key) {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorStateBlocked, "xattr key is not allowed")
+		s.reliableError(clientMark, wsfsprotocol.ErrorStateBlocked, "xattr key is not allowed")
 		return
 	}
 	path := s.storage.Path + req.Path
 
 	if err := xattr.Set(path, req.Key, req.Value, req.Flag); err != nil {
-		s.writeRspError(clientMark, xattrErrorCode(err), "xattr syscall error")
+		s.reliableError(clientMark, xattrErrorCode(err), "xattr syscall error")
 		return
 	}
-	s.writeRspOK(clientMark)
+	s.reliableResult(clientMark, wsfsprotocol.ErrorOK, nil)
 }
 
 func (s *session) cmdGetXAttr(clientMark uint8, req wsfsprotocol.CmdGetXAttrStruct) {

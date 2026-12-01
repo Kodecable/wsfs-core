@@ -153,7 +153,7 @@ The mount client supports `SIGHUP`, `SIGINT`, and `SIGTERM` for graceful shutdow
 
 On Android, where the userspace FUSE mounting tools may be unavailable, use `--direct-mount`. This option uses the `mount` syscall and requires root privileges. For details, see [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md).
 
-The `--flock` option controls how BSD `flock(2)` requests are handled. For details, see [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md).
+BSD `flock(2)` requests are always forwarded to the server. The old `--flock` option is accepted for compatibility and ignored; see [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md) for the lock semantics.
 
 When the WebSocket connection is interrupted, the client attempts to resume the existing WSFS session automatically. The session may be unavailable briefly while the server finishes handling the previous connection.
 

@@ -30,7 +30,15 @@ var IgnoredUnixOpenFlagBits = unix.O_LARGEFILE | unix.O_CLOEXEC | unix.O_NOCTTY 
 
 func init() {
 	IgnoredUnixOpenFlagBits |= kernelLargeFileOpenFlag()
+	IgnoredUnixOpenFlagBits |= kernelExecOpenFlag
 }
+
+// kernelExecOpenFlag is __FMODE_EXEC. open_exec() puts this kernel-internal
+// file mode bit into open_flag, so it ends up in file->f_flags and FUSE passes
+// it through in the open request for execve(). It is not an open(2) flag, so
+// the client must ignore it; otherwise executing a binary from the mount fails
+// with ENOTSUP.
+const kernelExecOpenFlag = 0x20
 
 // kernelLargeFileOpenFlag returns the Linux kernel-side O_LARGEFILE bit that
 // may appear in FUSE open/create flags. On many 64-bit userspace ABIs,

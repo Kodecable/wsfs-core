@@ -1,7 +1,7 @@
 # WSFS Protocol Specification
 
 **Status:** draft. Not yet final.
-**Wire version:** `WSFS/draft.8`
+**Wire version:** `WSFS/draft.9`
 
 This document specifies the WebSocket Filesystem (WSFS) protocol: a path-based
 remote file access protocol carried over WebSocket, intended for lightweight
@@ -12,16 +12,17 @@ the protocol.
 
 WSFS is a request/response protocol. A client opens one WebSocket connection,
 authenticates during the HTTP handshake, and then sends commands. The server
-answers each command with a response identified by the same client mark. WSFS
-is path-based: the server exposes a storage tree of host paths, and the
-protocol has no inode model of its own. Mount clients translate WSFS calls into
-their native interface, and vice versa.
+answers each command with a response identified by the same client mark, or,
+for commands whose outcome must survive a reconnect, through the reliable
+response channel (section 5.2). WSFS is path-based: the server exposes a
+storage tree of host paths, and the protocol has no inode model of its own.
+Mount clients translate WSFS calls into their native interface, and vice versa.
 
 ## 2. Transport and handshake
 
 - The connection is a WebSocket connection (RFC 6455). Only binary messages
   are used.
-- The client must request the `WSFS/draft.8` subprotocol in
+- The client must request the `WSFS/draft.9` subprotocol in
   `Sec-WebSocket-Protocol`; the server must select it. The subprotocol is the
   only version negotiation. Versions are not compatible: a peer that does not
   see its own version must refuse the connection.
@@ -60,7 +61,18 @@ ignore the header.
   open-file-description locks associated with them.
 - **Not restored:** requests that were in flight when the previous connection
   was lost. They may have been executed or not, and the protocol does not retry
-  them; clients must not assume either outcome.
+  them; clients must not assume either outcome. This applies to commands with a
+  direct response. Reliable-response commands (section 5.2.5) behave
+  differently:
+  - the server appends `ErrorAccepted` before executing the command and appends
+    the result when the command finishes, also while the session is hibernating;
+  - when a connection is lost the server notifies the reliable-response
+    subsystem and waits until every result produced so far has been appended to
+    the ring buffer before the session counts as hibernated; it does not wait
+    for commands that are still executing;
+  - the channel, its entries and its cursor survive the reconnect;
+  - on resume the client continues with `CmdGetReliableResponse`; a request
+    without an `ErrorAccepted` entry was not received and may be sent again.
 - A session that ended because the client closed the connection normally
   cannot be resumed. A hibernating session is kept only for the server's
   implementation-defined timeout.
@@ -92,7 +104,9 @@ response: [clientMark: u8] [code: u8] [payload...]
   length prefix: they extend to the end of the message.
 - All integers are little-endian.
 
-## 5. Partial responses
+## 5. Responses
+
+### 5.1 Partial responses
 
 - A response whose code is `ErrorPartialResponse` means that another message
   with the same `clientMark` follows and is part of the same response. The
@@ -105,6 +119,100 @@ response: [clientMark: u8] [code: u8] [payload...]
 - A client must treat the payloads of all messages of one response as one
   logical payload. In responses defined as a sequence of records, each record
   is contained entirely in one message and is never split across messages.
+
+### 5.2 Reliable response channel
+
+A response identified by `clientMark` is unobservable once the connection that
+carried it is gone: the client cannot tell whether the command was executed.
+The reliable response channel is a second delivery path for commands whose
+outcome must survive a reconnect.
+
+#### 5.2.1 Entries
+
+The server keeps a ring buffer of entries per session. An entry is:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `Seq` | `u32` | sequence number |
+| `Len` | `u16` | length of `Body` |
+| `Body` | `[clientMark: u8][code: u8][payload...]` | same layout as a response message |
+
+- `Seq` numbers entries within one session and wraps at `2^32`. All comparisons
+  use serial arithmetic: `seq_before(a, b)` is `(int32)(a - b) < 0`. The number
+  of buffered entries is always smaller than `2^31`.
+- The ring buffer belongs to the session: it survives a lost connection and is
+  discarded when the session ends.
+- Entries are appended in completion order. `next` is the sequence number the
+  next appended entry will get; every buffered entry has a sequence number
+  before `next`.
+
+#### 5.2.2 Cursor
+
+The server keeps one cursor: the sequence number of the first entry the client
+has not consumed yet. The channel returns entries starting at that cursor.
+
+#### 5.2.3 Reading entries
+
+`CmdGetReliableResponse` (section 10) returns zero or more complete entries,
+possibly fewer than are buffered. An empty payload means that no entry follows
+the cursor at that moment. There is no "more" flag: a client that wants to know
+when more data is available waits for a notification (section 5.2.4).
+
+The response is a regular response and may be split with `ErrorPartialResponse`
+as in section 5.1; an entry is never split across messages.
+
+`CmdAdvanceReliableCursor` (section 10) sets the cursor to a valid position:
+
+- `target == cursor` is a no-op;
+- a `target` that is not after `cursor` in serial arithmetic is rejected with
+  `ErrorInvalid`; a move that wraps around `2^32` is after `cursor` and is
+  valid;
+- a `target` that is after `next` in serial arithmetic is rejected with
+  `ErrorInvalid`;
+- otherwise the cursor becomes `target`.
+
+The command reports only a status code. It is idempotent: sending the same
+`target` again is a no-op once the cursor has reached it.
+
+#### 5.2.4 Notification
+
+The server announces that a channel has entries with a response frame whose code
+is `ErrorNotifyPush`. The `clientMark` of that frame is a channel number, not a
+request mark; currently only channel `0`, the reliable response channel, is
+defined. The payload is empty. A notification belongs to no command that happens
+to use the same mark, and a client distinguishes it by the code. Notifications
+are hints and may be lost.
+
+#### 5.2.5 Reliable-response commands
+
+A command is a reliable-response command when its definition says so. Such a
+command produces no direct response. The server appends instead:
+
+1. an entry carrying `ErrorAccepted` for that mark, as soon as the message is
+   received and before the command is executed. A well-framed message with an
+   invalid payload also gets this entry, followed by the final entry with an
+   error code;
+2. one or more entries carrying the final response: `ErrorPartialResponse`
+   entries while the payload continues, then the final `ErrorOK` or error code.
+
+The client learns that a request was received because its `ErrorAccepted` entry
+exists. If the connection was lost and the client finds no `ErrorAccepted` entry
+for a request after it has consumed the channel up to `next`, the request was
+never received and may be sent again. Entries are identified by `Seq`, so
+entries that are delivered again after a lost cursor advance are recognizable.
+
+#### 5.2.6 Sizes
+
+A response body is limited to `32768 - 2` bytes (`clientMark` + `code`). An entry
+body is `[clientMark][code][payload]`, so the payload of an entry is limited to
+`32768 - 2` (outer header) `- 4` (`Seq`) `- 2` (`Len`) `- 2` (inner header)
+bytes. The rules of section 5.1 apply unchanged otherwise.
+
+#### 5.2.7 Capacity
+
+The capacity of the ring buffer is implementation-defined. Appending an entry
+must not block indefinitely; a server that cannot buffer an entry may terminate
+the session.
 
 ## 6. Value encoding
 
@@ -213,12 +321,28 @@ with timestamp validity above them. Reserved bits must be `0`.
 
 `FileLockInfo`:
 
-| Name | Type |
-| --- | --- |
-| `Type` | `u8` (`FILELOCK_UNLOCK` 0, `FILELOCK_READLOCK` 1, `FILELOCK_WRITELOCK` 2) |
-| `Whence` | `u8` (`SeekFlag`) |
-| `Start` | `u64` |
-| `Size` | `u64` |
+| Name | Type | Meaning |
+| --- | --- | --- |
+| `Type` | `u8` (`FILELOCK_UNLOCK` 0, `FILELOCK_READLOCK` 1, `FILELOCK_WRITELOCK` 2) | Lock type |
+| `Whence` | `u8` (`SeekFlag`) | Base of `Start` |
+| `Start` | `u64` | First byte of the range |
+| `Size` | `u64` | Length of the range; 0 means to the end of the file |
+| `Owner` | `u64` | lock owner, chosen by the client; opaque to the server |
+| `Domain` | `u8` | lock domain: `LOCK_DOMAIN_POSIX_OFD` 0, `LOCK_DOMAIN_FLOCK` 1 |
+
+Locks are keyed by the pair `(Domain, Owner)`:
+
+- Locks with the same pair replace and merge with each other. Locks with
+  different owners in the same domain conflict according to their types. Locks
+  in different domains never conflict, even when their owners compare equal.
+- `CmdGetFileLock` ignores locks with the same pair as the request and reports
+  only conflicts from the request's domain.
+- `FILELOCK_UNLOCK` removes locks of the request's pair in the requested range.
+  `Start` 0 with `Size` 0 removes every lock of that pair on the file.
+- The server does not interpret `Owner` or `Domain`; it compares both for
+  equality. Their values are meaningful within one session.
+- The `Owner` of a `CmdGetFileLock` result is 0; its `Domain` is the domain of
+  the request.
 
 ### 8.4 Dirent
 
@@ -254,7 +378,13 @@ The response code is one of:
 | `ErrorCrossDevice` | 18 | `EXDEV` |
 | `ErrorNoXAttr` | 19 | `ENODATA` / `ENOATTR` |
 | `ErrorRange` | 20 | `ERANGE` / `EOVERFLOW` |
-| `ErrorOFDLockConflict` | 21 | `EAGAIN` from an open-file-description lock |
+| `ErrorLockConflict` | 21 | `EAGAIN` from a lock held by another owner |
+| `ErrorAccepted` | 22 | the command was received; the final response follows in a later entry |
+| `ErrorNotifyPush` | 23 | server push on a channel (section 5.2.4); never a command response |
+
+`ErrorAccepted` is not final, like `ErrorPartialResponse`, but means "accepted,
+not executed yet". Cursor violations use `ErrorInvalid`; no new code is added
+for them.
 
 ## 10. Commands
 
@@ -281,7 +411,7 @@ Response: `bytes data`
 
 Request: `Path path`
 Response: a sequence of `Dirent` records with no separators or markers. The
-payload may be split over partial responses (section 5); the records are
+payload may be split over partial responses (section 5.1); the records are
 concatenated across messages.
 
 ### CmdReadLink (5)
@@ -365,7 +495,8 @@ Response: `u64 copied`
 ### CmdRename (20)
 
 Request: `Path old_path`, `Path new_path`, `RenameFlag flag`
-Response: empty
+
+Reliable-response command (section 5.2.5). Final payload: empty.
 
 ### CmdSetAttrByFD (21)
 
@@ -400,17 +531,23 @@ Response: empty
 ### CmdGetFileLock (26)
 
 Request: `u32 fd`, `FileLockInfo lock`
-Response: `FileLockInfo lock`
+
+Reliable-response command (section 5.2.5). Final payload: `FileLockInfo lock`,
+the conflicting lock.
 
 ### CmdSetFileLock (27)
 
 Request: `u32 fd`, `FileLockInfo lock`
-Response: empty
+
+Reliable-response command (section 5.2.5). Final payload: empty.
 
 ### CmdSetFileLockWait (28)
 
 Request: `u32 fd`, `FileLockInfo lock`
-Response: empty
+
+Reliable-response command (section 5.2.5). Blocks on the server; it may still be
+blocked when the connection is lost, and its result is appended to the channel
+when it completes. Final payload: empty.
 
 ### CmdLink (29)
 
@@ -420,7 +557,8 @@ Response: empty
 ### CmdSetXAttr (30)
 
 Request: `Path path`, `XAttrFlag flag`, `string key`, `bytes value`
-Response: empty
+
+Reliable-response command (section 5.2.5). Final payload: empty.
 
 ### CmdGetXAttr (31)
 
@@ -435,6 +573,16 @@ Response: `bytes names`
 ### CmdRemoveXAttr (33)
 
 Request: `Path path`, `string key`, `XAttrFlag flag`
+Response: empty
+
+### CmdGetReliableResponse (34)
+
+Request: empty
+Response: `bytes entries`, zero or more complete entries (section 5.2.1)
+
+### CmdAdvanceReliableCursor (35)
+
+Request: `u32 target`
 Response: empty
 
 ## 11. Write streams
@@ -527,3 +675,17 @@ features and no backward compatibility between drafts.
 - `CmdSetAttr` and `CmdSetAttrByFD` can select `ATime` with `SETATTR_ATIME`;
   an unselected timestamp is left unchanged.
 - The subprotocol string changed from `WSFS/draft.7` to `WSFS/draft.8`.
+
+## Appendix: changes in draft.9
+
+- New reliable response channel: a per-session ring buffer of `Seq`-numbered
+  entries with a server-side cursor and a push notification.
+- New commands `CmdGetReliableResponse` (34) and `CmdAdvanceReliableCursor` (35).
+- New codes `ErrorAccepted` (22) and `ErrorNotifyPush` (23); `ErrorLockConflict`
+  (21) replaces the previous lock-conflict code and covers every lock domain.
+- `FileLockInfo` gains `Owner` and `Domain`; locks are grouped by the pair.
+- The three lock commands deliver their results through the reliable response
+  channel and no longer answer directly.
+- `CmdRename` and `CmdSetXAttr` deliver their results through the reliable
+  response channel.
+- The subprotocol string changed from `WSFS/draft.8` to `WSFS/draft.9`.

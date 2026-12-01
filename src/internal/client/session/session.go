@@ -31,6 +31,14 @@ const (
 )
 
 var (
+	// ErrConnectionLost is reported to a command whose response will never
+	// arrive because the connection is gone. Each command maps it to its own
+	// error code.
+	ErrConnectionLost = errors.New("wsfs: connection lost")
+	// ErrRequestNotSent is reported to a reliable request that the server
+	// provably never received. The command may send it again.
+	ErrRequestNotSent = errors.New("wsfs: request not sent")
+
 	bufPool = sync.Pool{
 		New: func() any {
 			return util.NewBuffer(maxFrameSize)
@@ -89,12 +97,32 @@ type Session struct {
 	directReadSlots [256]atomic.Pointer[directReadSlot]
 	lastMark        atomic.Uint32
 	marks           [256]sync.Mutex
+	// markGen identifies the request that owns a mark; lostGen records the
+	// request a connection-loss sentinel was produced for. A sentinel that
+	// arrives after its request finished is ignored by the next request that
+	// reuses the mark.
+	markGen [256]atomic.Uint32
+	lostGen [256]atomic.Uint32
+
+	// Reliable response channel state. relMu guards relWaiters and is also
+	// held while a reliable request allocates its mark, so that the
+	// connection-loss sweep never mistakes it for a direct-response request.
+	relMu        sync.Mutex
+	relWaiters   map[uint8]*relWaiter
+	reliableWake chan struct{}
+	done         chan struct{}
+
+	requestsSinceTick atomic.Uint32
+	drainEpoch        atomic.Uint32
+	notifiedSinceTick atomic.Bool
+	localCursor       uint32
 }
 
 type directReadSlot struct {
 	dest []byte
 	n    int
 	code uint8
+	err  error
 	done chan struct{}
 }
 
@@ -107,9 +135,14 @@ func NewSession(reDial ReDialFunc, pingInterval time.Duration, allowedXAttrPrefi
 		state:              sessionStateRunning,
 	}
 	s.lifecycleCond = sync.NewCond(&s.lifecycleLock)
+	s.relWaiters = make(map[uint8]*relWaiter)
+	s.reliableWake = make(chan struct{}, 1)
+	s.done = make(chan struct{})
 	for i := range s.responses {
 		s.responses[i] = make(chan *util.Buffer, 1)
 	}
+	go s.runReliable()
+	go s.runReliableTicker()
 	return s, nil
 }
 
@@ -127,6 +160,8 @@ func normalizeXAttrPrefixes(prefixes []string) []string {
 
 func (s *Session) exit(err error) {
 	s.exitOnce.Do(func() {
+		close(s.done)
+		s.failReliable(ErrConnectionLost)
 		s.lifecycleLock.Lock()
 		s.exitErr = err
 		s.state = sessionStateClosed
@@ -152,6 +187,7 @@ func (s *Session) newClientMark() (uint8, bool) {
 			break
 		}
 	}
+	s.markGen[v].Add(1)
 	return v, true
 }
 
@@ -280,7 +316,7 @@ func (s *Session) stopConn() {
 	s.connErrLock.Unlock()
 
 	if gracefulClose {
-		s.notifyAllMarksClosed()
+		s.failPending()
 		if websocket.CloseStatus(s.connErr) == websocket.StatusNormalClosure || websocket.CloseStatus(s.connErr) == websocket.StatusGoingAway {
 			s.exit(nil)
 		} else {
@@ -289,42 +325,51 @@ func (s *Session) stopConn() {
 		return
 	}
 
-	s.notifyAllMarksError()
+	s.failPending()
 
 	s.errorMode()
 }
 
-func (s *Session) notifyAllMarksError() {
-	s.notifyAllMarksWithDesc("Session error mode")
-}
-
-func (s *Session) notifyAllMarksClosed() {
-	s.notifyAllMarksWithDesc("Session closed")
-}
-
-func (s *Session) notifyAllMarksWithDesc(desc string) {
-	if len(desc) > wsfsprotocol.MaxErrorDescLength {
-		desc = desc[:wsfsprotocol.MaxErrorDescLength]
-	}
+// failPending delivers ErrConnectionLost to every command that waits for a
+// direct response. Reliable requests are left waiting: their results are
+// delivered through the reliable channel after the session is resumed.
+func (s *Session) failPending() {
+	s.relMu.Lock()
+	defer s.relMu.Unlock()
 	for i := range 256 {
 		if s.marks[i].TryLock() {
 			s.marks[i].Unlock()
 			continue
 		}
-		if slot := s.directReadSlots[i].Load(); slot != nil {
-			s.finishDirectRead(uint8(i), slot, wsfsprotocol.ErrorIO)
+		if s.relWaiters[uint8(i)] != nil {
 			continue
 		}
-
-		buf := bufPool.Get().(*util.Buffer)
-		buf.Reset()
-		buf.Write([]byte{uint8(i), wsfsprotocol.ErrorIO})
-		if err := (wsfsprotocol.RspError{Desc: desc}).WriteToBuffer(buf); err != nil {
-			buf.Reset()
-			buf.Write([]byte{uint8(i), wsfsprotocol.ErrorIO})
-			_ = (wsfsprotocol.RspError{Desc: "bad synthetic error response"}).WriteToBuffer(buf)
+		if slot := s.directReadSlots[i].Load(); slot != nil {
+			s.finishDirectRead(uint8(i), slot, 0, ErrConnectionLost)
+			continue
 		}
-		s.responses[i] <- buf
+		s.lostGen[i].Store(s.markGen[i].Load())
+		select {
+		case s.responses[i] <- nil:
+		default:
+			// A real response is already buffered; it wins.
+		}
+	}
+}
+
+// waitResponse waits for the final response of a request. The buffer is nil
+// when the connection was lost and no response will arrive.
+func (s *Session) waitResponse(clientMark uint8) (*util.Buffer, error) {
+	for {
+		buf := <-s.responses[clientMark]
+		if buf != nil {
+			return buf, nil
+		}
+		if s.lostGen[clientMark].Load() == s.markGen[clientMark].Load() {
+			return nil, ErrConnectionLost
+		}
+		// A sentinel for an earlier request that reused this mark; the real
+		// response is still on its way.
 	}
 }
 
@@ -356,8 +401,9 @@ func (s *Session) cancelDirectReadSetup(clientMark uint8, slot *directReadSlot) 
 	putDirectReadSlot(slot)
 }
 
-func (s *Session) finishDirectRead(clientMark uint8, slot *directReadSlot, code uint8) {
+func (s *Session) finishDirectRead(clientMark uint8, slot *directReadSlot, code uint8, err error) {
 	slot.code = code
+	slot.err = err
 	s.directReadSlots[clientMark].Store(nil)
 	s.releaseClientMark(clientMark)
 	slot.done <- struct{}{}
@@ -376,7 +422,7 @@ func (s *Session) readDirectResponse(clientMark uint8, code uint8, reader io.Rea
 		if err != nil {
 			return true, err
 		}
-		s.finishDirectRead(clientMark, slot, code)
+		s.finishDirectRead(clientMark, slot, code, nil)
 		return true, nil
 	}
 
@@ -407,7 +453,7 @@ func (s *Session) readDirectResponse(clientMark uint8, code uint8, reader io.Rea
 	if code == wsfsprotocol.ErrorPartialResponse {
 		return true, nil
 	}
-	s.finishDirectRead(clientMark, slot, code)
+	s.finishDirectRead(clientMark, slot, code, nil)
 	return true, nil
 }
 
@@ -456,12 +502,23 @@ func (s *Session) writeDone(err error) {
 	s.writeLock.Unlock()
 }
 
+// beginRequest is the internal entry point. It performs no activity
+// accounting: the reliable-response consumer and the cursor advance use it so
+// that an idle session does not look active.
 func (s *Session) beginRequest(clientMark uint8, cmd uint8) (ok bool) {
 	if !s.requireWrite() {
 		return false
 	}
 	s.writeBuf = append(s.writeBuf[:0], clientMark, cmd)
 	return true
+}
+
+// beginUserRequest is the entry point of every command that comes from the
+// filesystem. It counts the request so that the periodic fallback can break a
+// stale reliable channel after inactivity.
+func (s *Session) beginUserRequest(clientMark uint8, cmd uint8) (ok bool) {
+	s.requestsSinceTick.Add(1)
+	return s.beginRequest(clientMark, cmd)
 }
 
 func (s *Session) readLoop(conn *websocket.Conn) {
@@ -496,6 +553,20 @@ func (s *Session) readLoop(conn *websocket.Conn) {
 				s.connErr = err
 			}
 			return
+		}
+
+		if header[1] == wsfsprotocol.ErrorNotifyPush {
+			// A server push on a channel, not a command response. Only the
+			// reliable response channel exists today.
+			if _, err := io.Copy(io.Discard, reader); err != nil {
+				if s.connErrLock.TryLock() {
+					s.connErr = err
+				}
+				return
+			}
+			s.notifiedSinceTick.Store(true)
+			s.pokeReliable()
+			continue
 		}
 
 		clientMark := header[0]
@@ -548,4 +619,7 @@ func (s *Session) errorMode() {
 		s.lifecycleCond.Broadcast()
 	}
 	s.lifecycleLock.Unlock()
+	// Drain what the server buffered while the connection was gone and decide
+	// which reliable requests must be sent again.
+	s.pokeReliable()
 }

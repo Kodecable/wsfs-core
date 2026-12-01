@@ -54,8 +54,17 @@ type session struct {
 	fdLast       atomic.Uint32
 	writeStreams sync.Map
 
-	cmdGroup    errgroup.Group
-	fastBuffers chan []byte
+	reliable *reliableRing
+
+	// lockHandles carries the kernel descriptions that hold the locks of one
+	// (file, owner) pair. It is used on Unix only. lockHandlesMu guards the
+	// reference counts and the map itself.
+	lockHandlesMu sync.Mutex
+	lockHandles   sync.Map
+
+	cmdGroup      errgroup.Group
+	reliableGroup errgroup.Group
+	fastBuffers   chan []byte
 }
 
 func newSession(registry *SessionRegistry, id string, username string, storage *storage.Storage, fsIds util.FsIds, featureOpts FeatureOptions) *session {
@@ -67,6 +76,7 @@ func newSession(registry *SessionRegistry, id string, username string, storage *
 		fsIds:       fsIds,
 		featureOpts: featureOpts,
 		fastBuffers: make(chan []byte, sessionFastBuffer),
+		reliable:    newReliableRing(),
 	}
 	s.cmdGroup.SetLimit(64)
 	for range cap(s.fastBuffers) {
@@ -148,6 +158,7 @@ func (s *session) clearFDs() {
 		closeSFD(value.(sfd_t))
 		return true
 	})
+	s.clearLockHandles()
 }
 
 type writeStreamInput struct {

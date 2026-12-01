@@ -8,17 +8,27 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"wsfs-core/internal/share/wsfsprotocol"
+	"wsfs-core/internal/share/wsfsprotocol/lockstate"
 	"wsfs-core/internal/share/wsfsunixconv"
 	"wsfs-core/internal/util"
 
-	fusefs "github.com/hanwen/go-fuse/v2/fs"
-	"github.com/hanwen/go-fuse/v2/fuse"
+	fusefs "github.com/hanwen/go-fuse/v3/fs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/rs/zerolog/log"
 	"golang.org/x/sys/unix"
 )
+
+// logCommandFailure records a failed WSFS command at debug level. It makes a
+// failing syscall visible in the mount log instead of only as an errno.
+func logCommandFailure(op string, code uint8) {
+	if code != wsfsprotocol.ErrorOK {
+		log.Debug().Str("Op", op).Uint8("Code", code).Msg("WSFS command failed")
+	}
+}
 
 type fsNode struct {
 	fusefs.Inode
@@ -27,6 +37,13 @@ type fsNode struct {
 	dirCache  atomic.Pointer[dirCache]
 	dataCache atomic.Pointer[dataCache]
 	attrCache atomic.Pointer[attrCache]
+
+	// Record lock bookkeeping. The server owns the locks; the mount keeps the
+	// ranges only to fill in F_GETLK owner PIDs and to release the owners of a
+	// closed descriptor.
+	lockMu     sync.Mutex
+	tracker    *lockstate.Tracker
+	ownersByFD map[uint32]map[uint64]struct{}
 }
 
 func (n *fsNode) path() string {
@@ -250,6 +267,7 @@ var _ = (fusefs.NodeUnlinker)((*fsNode)(nil))
 func (n *fsNode) Unlink(_ context.Context, name string) syscall.Errno {
 	wipeDirCache(&n.dirCache)
 	code := n.fsdata.session.CmdRemove(filepath.Join(n.path(), name))
+	logCommandFailure("unlink", code)
 	return errnoFromCode(code)
 }
 
@@ -272,6 +290,7 @@ func (n *fsNode) Rename(_ context.Context, name string, newParent fusefs.InodeEm
 	}
 
 	code := n.fsdata.session.CmdRename(p1, p2, wsfsFlags)
+	logCommandFailure("rename", code)
 	return errnoFromCode(code)
 }
 
@@ -311,10 +330,12 @@ func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uin
 
 	wsfsFlag, ok := OpenFlagFromSys(int(flags))
 	if !ok {
+		log.Debug().Uint32("Flags", flags).Msg("Unsupported create flags")
 		return nil, nil, 0, syscall.ENOTSUP
 	}
 
 	fd, code := n.fsdata.session.CmdOpen(p, wsfsFlag|wsfsprotocol.O_CREAT, mode)
+	logCommandFailure("create", code)
 	if code != wsfsprotocol.ErrorOK {
 		return nil, nil, 0, errnoFromCode(code)
 	}
@@ -380,10 +401,12 @@ func (n *fsNode) Open(_ context.Context, flags uint32) (fh fusefs.FileHandle, fu
 
 	wsfsFlag, ok := OpenFlagFromSys(int(flags))
 	if !ok {
+		log.Debug().Uint32("Flags", flags).Msg("Unsupported open flags")
 		return nil, 0, syscall.ENOTSUP
 	}
 
 	fd, code := n.fsdata.session.CmdOpen(n.path(), wsfsFlag, 0o644)
+	logCommandFailure("open", code)
 	return fd, 0, errnoFromCode(code)
 }
 
@@ -434,6 +457,7 @@ func (n *fsNode) Getattr(_ context.Context, _ fusefs.FileHandle, out *fuse.AttrO
 
 	fi, code := n.fsdata.session.CmdGetAttr(p)
 	if code != wsfsprotocol.ErrorOK {
+		logCommandFailure("getattr", code)
 		return errnoFromCode(code)
 	}
 	attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
@@ -452,6 +476,7 @@ func (n *fsNode) Read(_ context.Context, f fusefs.FileHandle, dest []byte, off i
 	}
 
 	readed, code := n.fsdata.session.CmdReadAt(f.(uint32), uint64(off), dest)
+	logCommandFailure("read", code)
 	if code != wsfsprotocol.ErrorOK {
 		return nil, errnoFromCode(code)
 	}
@@ -469,6 +494,7 @@ func (n *fsNode) Write(_ context.Context, f fusefs.FileHandle, data []byte, off 
 	wipeAttrCache(&n.attrCache)
 
 	count, code := n.fsdata.session.CmdWriteAt(f.(uint32), uint64(off), data)
+	logCommandFailure("write", code)
 	if code != wsfsprotocol.ErrorOK {
 		return 0, errnoFromCode(code)
 	}
@@ -478,7 +504,8 @@ func (n *fsNode) Write(_ context.Context, f fusefs.FileHandle, data []byte, off 
 
 var _ = (fusefs.NodeFlusher)((*fsNode)(nil))
 
-func (n *fsNode) Flush(_ context.Context, _ fusefs.FileHandle) syscall.Errno {
+func (n *fsNode) Flush(ctx context.Context, f fusefs.FileHandle) syscall.Errno {
+	n.releaseFlushedOwner(ctx, f)
 	wipeDataCache(&n.dataCache)
 	wipeAttrCache(&n.attrCache)
 	return fusefs.OK
@@ -491,7 +518,12 @@ func (n *fsNode) Release(_ context.Context, f fusefs.FileHandle) syscall.Errno {
 		return fusefs.OK
 	}
 
-	_ = n.fsdata.session.CmdClose(f.(uint32)) // ignore error
+	fd, ok := f.(uint32)
+	if !ok {
+		return fusefs.OK
+	}
+	n.releaseClosedFD(f)
+	_ = n.fsdata.session.CmdClose(fd) // ignore error
 	return fusefs.OK
 }
 
@@ -501,10 +533,19 @@ func (n *fsNode) Fsync(_ context.Context, f fusefs.FileHandle, flags uint32) sys
 	if f == nil {
 		return fusefs.OK
 	}
+	// fsync on a directory arrives with the directory stream handle; there is
+	// no server descriptor to sync. The server persists directory changes when
+	// it makes them, so report success.
+	fd, ok := f.(uint32)
+	if !ok {
+		return fusefs.OK
+	}
+
 	wipeDataCache(&n.dataCache)
 	wipeAttrCache(&n.attrCache)
 
-	code := n.fsdata.session.CmdSync(f.(uint32))
+	code := n.fsdata.session.CmdSync(fd)
+	logCommandFailure("fsync", code)
 	return errnoFromCode(code)
 }
 

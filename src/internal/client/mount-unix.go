@@ -3,17 +3,19 @@
 package client
 
 import (
+	"fmt"
 	"io"
 	golanglog "log"
 	"os"
 	"os/signal"
+	"runtime/debug"
 	"syscall"
 	"wsfs-core/internal/client/session"
 	"wsfs-core/internal/client/unix"
 	"wsfs-core/version"
 
-	"github.com/hanwen/go-fuse/v2/fs"
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fs"
+	"github.com/hanwen/go-fuse/v3/fuse"
 	"github.com/rs/zerolog/log"
 )
 
@@ -22,8 +24,7 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 		opt.FsIds,
 		mountpoint,
 		opt.AttrTimeout,
-		opt.NegativeTimeout,
-		opt.FlockMode)
+		opt.NegativeTimeout)
 	root := fsroot.NewNode()
 
 	opts := &fs.Options{
@@ -32,6 +33,14 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 		NegativeTimeout: &opt.NegativeTimeout,
 		NullPermissions: true, // Leave file permissions on "000" files as-is
 		MountOptions: fuse.MountOptions{
+			// A panic in a node handler is otherwise reported to the kernel
+			// as EIO with no trace: go-fuse's default handler prints to a
+			// logger that may be disabled. Log the stack through the mount
+			// logger and keep the request failing with EIO.
+			PanicHandler: func(obj any) syscall.Errno {
+				log.Error().Str("Panic", fmt.Sprint(obj)).Str("Stack", string(debug.Stack())).Msg("FUSE handler panic")
+				return syscall.EIO
+			},
 			AllowOther:        false,
 			Debug:             version.IsDebug(),
 			DirectMount:       !opt.UseFusemount,

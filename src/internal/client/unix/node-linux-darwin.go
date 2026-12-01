@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"wsfs-core/internal/share/wsfsprotocol"
 
-	fusefs "github.com/hanwen/go-fuse/v2/fs"
+	fusefs "github.com/hanwen/go-fuse/v3/fs"
 	"golang.org/x/sys/unix"
 )
 

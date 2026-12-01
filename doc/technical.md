@@ -139,13 +139,108 @@ $ fusermount3 -uz <mountpoint>
 
 Aborting a connection is an emergency recovery procedure. In-flight FUSE requests will fail, so use it only after a normal unmount cannot complete.
 
+##### Record Locks
+
+The mount forwards record locks (`fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` and the `F_OFD_*` variants) to the server, which owns the lock state. POSIX and OFD locks share the `POSIX_OFD` lock domain:
+
+- The mount passes the kernel's owner token unchanged. POSIX locks therefore follow per-process ownership, while OFD locks follow the open file description, exactly as on a local filesystem.
+- The server groups locks by `(domain, owner)` and keeps one kernel description per `(file, owner)`. A lock of an owner replaces the overlapping part of its previous locks and never conflicts with them; different owners conflict. A process that reaches the same file through several descriptors still merges its own locks, because they all resolve to the same owner.
+- Closing any descriptor releases the record locks of the closing process on that file: `FLUSH` carries the owner token of the closing process, and the mount sends an unlock over the whole file for that owner. OFD locks belong to the descriptor and are released when the mount sees `RELEASE`: it records which owners it sent on each descriptor and unlocks them before closing it.
+- `F_GETLK` is answered in the record domain and ignores the locks of the querying owner. The mount reports `l_pid` only when the returned conflict matches exactly one owner it still has recorded; otherwise the conflict came from elsewhere and the PID is reported as 0.
+- `F_SETLKW` blocks on the server. The result arrives through the reliable response channel, so a connection loss does not lose the result of a lock that was granted while the connection was down.
+- Deadlock detection (`EDEADLK`) is not provided: the kernel does not detect it for OFD or flock locks either. Record locks are never emulated locally; where the server cannot use the kernel's lock calls (non-Linux), requests report `ENOTSUP`.
+
 ##### BSD Flock
 
-WSFS natively supports OFD locks but does not support BSD `flock(2)` locks. The mount client provides three handling modes:
+`flock(2)` uses its own `FLOCK` lock domain, separate from record locks, matching Linux where the two lock lists never interact:
 
-- `ofd` maps `flock` to whole-file OFD locks. This is the default. It provides practical cross-client locking, but `flock` shares the same conflict domain as WSFS fcntl/OFD byte-range locks and is not a strict Linux local-filesystem `flock` emulation.
-- `unsupported` returns `ENOTSUP` for `flock` requests.
-- `noop` reports `flock` success without taking any lock.
+- A flock conflicts with other flocks and never with a record lock, even inside the same mount.
+- The server applies the lock with the kernel's `flock(2)` on the client's descriptor, so the lock follows the descriptor and is released when it is closed. The protocol carries whole-file flocks only; a partial range is rejected.
+- There are no handling modes any more: flock is always forwarded to the server in the `FLOCK` domain. The old `--flock` mount option is still accepted for compatibility and is ignored.
+
+##### Linux FUSE Lock Mapping
+
+The protocol never sees a lock family. It compares the pair `(Domain, Owner)`
+for equality and nothing else, so the family semantics are carried entirely by
+the values the client puts into those fields and by when the client releases
+them. This section describes how Linux FUSE delivers the three families and how
+they interact, so that clients map them consistently.
+
+###### How the kernel delivers them
+
+| Family | Entry points | FUSE command | `Domain` | `Owner` | Range |
+| --- | --- | --- | --- | --- | --- |
+| POSIX | `F_SETLK`, `F_SETLKW`, `F_GETLK` | `CmdSetFileLock`, `CmdSetFileLockWait`, `CmdGetFileLock` | `LOCK_DOMAIN_POSIX_OFD` | the process (`current->files`), scrambled | as requested |
+| OFD | `F_OFD_SETLK`, `F_OFD_SETLKW`, `F_OFD_GETLK` | same commands | `LOCK_DOMAIN_POSIX_OFD` | the open file description (`struct file`), scrambled | as requested |
+| flock | `flock(2)` with `LOCK_SH`, `LOCK_EX`, `LOCK_UN` | `CmdSetFileLock`, with the FUSE `FUSE_LK_FLOCK` marker | `LOCK_DOMAIN_FLOCK` | the open file description, scrambled | the whole file |
+
+- No field distinguishes POSIX from OFD: the request has no OFD flag, and the
+  `pid` of a lock request is the caller's thread group for every request whose
+  type is not unlock, OFD included. Inside the POSIX_OFD domain the owner token
+  is the only distinction, and the client passes it through unchanged.
+- POSIX and OFD owner tokens come from different objects and never compare
+  equal, even when the lock request uses the same file descriptor.
+- `flock` is delivered as an ordinary set-lock request with the FLOCK marker,
+  with the descriptor as owner and a range that covers the whole file.
+
+###### Conflicts
+
+POSIX and OFD locks share one domain and behave exactly as on a local Linux
+filesystem: one owner replaces and merges with itself, different owners conflict
+when their ranges overlap and at least one side is a write lock. `flock` is a
+domain of its own and therefore never interacts with record locks, which is also
+the behaviour of a local Linux filesystem.
+
+| Holder \ Requester | POSIX | OFD | flock |
+| --- | --- | --- | --- |
+| POSIX | same process: replace/merge; different processes: conflict | conflict, even in one process and even on one descriptor | none: different domain |
+| OFD | conflict, even in one process and even on one descriptor | same descriptor: replace/merge; different descriptors: conflict, even in one process | none: different domain |
+| flock | none: different domain | none: different domain | same descriptor: replace; different descriptors: conflict |
+
+###### Lifetime
+
+- **POSIX.** Closing any descriptor releases every POSIX lock the process holds
+  on that file. The kernel reports the closing process in `FLUSH`, so the client
+  releases the process owner in the POSIX_OFD domain (`FILELOCK_UNLOCK`, whole
+  file) when it sees that `FLUSH`. Locks are not inherited across `fork`: the
+  child has its own process owner and its own descriptors.
+- **OFD.** Locks belong to the open file description. They survive `dup` and
+  `fork`, and are released when the last reference to the description is closed.
+  The kernel reports no owner for them on `RELEASE`, so the client releases the
+  description owner in the POSIX_OFD domain when the description is released.
+- **flock.** Same lifetime as the description. `LOCK_UN` on any duplicate
+  unlocks the whole description. `RELEASE` may carry the FLOCK-unlock marker and
+  the description token, which lets the client release the flock owner in the
+  FLOCK domain directly.
+
+###### Queries
+
+- `F_GETLK` is delivered with the *process* as owner in the POSIX_OFD domain. It
+  ignores that process's POSIX locks, sees OFD locks of the same domain, and does
+  not see `flock` locks, which live in another domain. This matches a local Linux
+  filesystem.
+- `F_OFD_GETLK` is delivered with the *description* as owner in the POSIX_OFD
+  domain. It ignores that description's locks and sees other descriptions and
+  POSIX locks.
+- Linux reports `l_pid` of `-1` for OFD locks. The client cannot distinguish
+  families, so it reports the recorded caller pid for local owners and `0` for
+  unknown owners (see the `FileLockInfo` rules in the protocol).
+
+###### flock is a separate domain
+
+`flock` uses `LOCK_DOMAIN_FLOCK`, so it never conflicts with record locks and a
+partial record-lock unlock cannot split a whole-file flock. `flock` locks on
+different descriptions still conflict with each other, and because every client
+uses the same domain value for `flock`, flock conflicts are visible across
+clients as well. This is the local Linux behaviour; no derived owner token is
+needed.
+
+###### Blocking
+
+`F_SETLKW` and a blocking `flock` use the same conflict relation as the
+non-blocking calls, and only locks in the request's domain can block it. A
+blocked request does not own anything; it acquires the lock, or loses it to
+`FLUSH`/`RELEASE`, according to its `(Domain, Owner)` pair.
 
 ##### XAttr Filtering
 

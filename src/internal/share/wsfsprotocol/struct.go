@@ -41,6 +41,8 @@ type FileLockInfo struct {
 	Whence uint8
 	Start  uint64
 	Size   uint64
+	Owner  uint64
+	Domain uint8
 }
 
 type CmdOpenStruct struct {
@@ -219,6 +221,12 @@ type CmdRemoveXAttrStruct struct {
 	Mode uint32
 }
 
+type CmdGetReliableResponseStruct struct{}
+
+type CmdAdvanceReliableCursorStruct struct {
+	Target uint32
+}
+
 type RspError struct {
 	Desc string
 }
@@ -302,6 +310,12 @@ type RspGetFileLock struct {
 type RspSetFileLock struct{}
 
 type RspSetFileLockWait struct{}
+
+type RspReliableResponse struct {
+	Data []byte
+}
+
+type RspAdvanceReliableCursor struct{}
 
 type RspLink struct{}
 

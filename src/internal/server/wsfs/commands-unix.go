@@ -101,7 +101,7 @@ func wsfsErrCode(err error) uint8 {
 
 func ofdLockErrorCode(err error) uint8 {
 	if ofdlock.IsConflict(err) {
-		return wsfsprotocol.ErrorOFDLockConflict
+		return wsfsprotocol.ErrorLockConflict
 	}
 	return wsfsErrCode(err)
 }
@@ -645,7 +645,7 @@ func (s *session) cmdCloneFileRange(clientMark uint8, req wsfsprotocol.CmdCloneF
 
 func (s *session) cmdRename(clientMark uint8, req wsfsprotocol.CmdRenameStruct) {
 	if !util.IsUrlValid(req.OldPath) || !util.IsUrlValid(req.NewPath) {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
+		s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
 	aOldPath := s.storage.Path + req.OldPath
@@ -668,9 +668,9 @@ func (s *session) cmdRename(clientMark uint8, req wsfsprotocol.CmdRenameStruct) 
 	}
 
 	if err != nil {
-		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
+		s.reliableError(clientMark, wsfsErrCode(err), "syscall error")
 	} else {
-		s.writeRspOK(clientMark)
+		s.reliableResult(clientMark, wsfsprotocol.ErrorOK, nil)
 	}
 }
 
@@ -723,46 +723,6 @@ func (s *session) cmdSetAttrByFD(clientMark uint8, req wsfsprotocol.CmdSetAttrBy
 			s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 			return
 		}
-	}
-	s.writeRspOK(clientMark)
-}
-
-func (s *session) cmdGetFileLock(clientMark uint8, req wsfsprotocol.CmdGetFileLockStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
-	if !ok {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
-		return
-	}
-
-	outLock, err := ofdlock.GetLock(int(rsfd.(sfd_t)), req.FileLock)
-	if err != nil {
-		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
-		return
-	}
-
-	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.RspGetFileLock{FileLock: outLock}.WriteAsWSMsg(s.writer, &s.writeBuf)
-		s.writeDone(err)
-	}
-}
-
-func (s *session) cmdSetFileLock(clientMark uint8, req wsfsprotocol.CmdSetFileLockStruct) {
-	s.cmdSetFileLockCommon(clientMark, req.FD, req.FileLock, false)
-}
-
-func (s *session) cmdSetFileLockWait(clientMark uint8, req wsfsprotocol.CmdSetFileLockWaitStruct) {
-	s.cmdSetFileLockCommon(clientMark, req.FD, req.FileLock, true)
-}
-
-func (s *session) cmdSetFileLockCommon(clientMark uint8, fd uint32, lock wsfsprotocol.FileLockInfo, blocking bool) {
-	rsfd, ok := s.fds.Load(fd)
-	if !ok {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
-		return
-	}
-	if err := ofdlock.SetLock(int(rsfd.(sfd_t)), lock, blocking); err != nil {
-		s.writeRspError(clientMark, ofdLockErrorCode(err), "syscall error")
-		return
 	}
 	s.writeRspOK(clientMark)
 }

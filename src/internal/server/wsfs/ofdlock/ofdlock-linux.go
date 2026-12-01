@@ -25,11 +25,11 @@ func lockToSys(in wsfsprotocol.FileLockInfo) (out syscall.Flock_t, ok bool) {
 	if !ok {
 		return
 	}
-	if in.Type != wsfsprotocol.FILELOCK_UNLOCK {
-		out.Len = int64(in.Size)
-		out.Start = int64(in.Start)
-		out.Whence = int16(wsfsunixconv.WhenceToUnix[in.Whence])
-	}
+	// The byte range matters for unlocks too: unlocking [start, start+len)
+	// must not release the whole file.
+	out.Len = int64(in.Size)
+	out.Start = int64(in.Start)
+	out.Whence = int16(wsfsunixconv.WhenceToUnix[in.Whence])
 	return
 }
 

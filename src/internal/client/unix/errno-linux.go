@@ -9,5 +9,5 @@ import (
 
 func init() {
 	errorCodeMap[wsfsprotocol.ErrorNoXAttr] = syscall.ENODATA
-	errorCodeMap[wsfsprotocol.ErrorOFDLockConflict] = syscall.EAGAIN
+	errorCodeMap[wsfsprotocol.ErrorLockConflict] = syscall.EAGAIN
 }

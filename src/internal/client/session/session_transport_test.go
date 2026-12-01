@@ -69,7 +69,7 @@ func TestDirectReadSlotRejectsOverflow(t *testing.T) {
 	if !handled || err == nil {
 		t.Fatalf("overflow = handled:%v err:%v", handled, err)
 	}
-	s.finishDirectRead(19, slot, wsfsprotocol.ErrorIO)
+	s.finishDirectRead(19, slot, wsfsprotocol.ErrorIO, nil)
 	<-slot.done
 	putDirectReadSlot(slot)
 }
@@ -77,17 +77,19 @@ func TestDirectReadSlotRejectsOverflow(t *testing.T) {
 func TestDirectReadSlotFinishesOnConnectionError(t *testing.T) {
 	s := newDirectReadTestSession(t, 20)
 	slot := s.registerDirectRead(20, make([]byte, 4))
-	s.notifyAllMarksError()
+	s.failPending()
 	<-slot.done
-	if slot.code != wsfsprotocol.ErrorIO {
-		t.Fatalf("code = %d, want %d", slot.code, wsfsprotocol.ErrorIO)
+	if slot.err != ErrConnectionLost {
+		t.Fatalf("err = %v, want ErrConnectionLost", slot.err)
 	}
 	if s.directReadSlots[20].Load() != nil {
 		t.Fatal("connection shutdown left direct read slot registered")
 	}
 	select {
 	case rsp := <-s.responses[20]:
-		bufPool.Put(rsp)
+		if rsp != nil {
+			bufPool.Put(rsp)
+		}
 		t.Fatal("connection shutdown also queued a buffered response")
 	default:
 	}

@@ -8,7 +8,7 @@ const (
 	MaxResponseLength        int = MaxMsgSize
 	WebsocketReadBufferSize      = 64 * 1024
 	WebsocketWriteBufferSize     = 32 * 1024
-	WSSubprotocol                = "WSFS/draft.8"
+	WSSubprotocol                = "WSFS/draft.9"
 )
 
 const MaxErrorDescLength int = MaxResponseLength - 4 // header(2) + string length prefix(2)
@@ -47,6 +47,9 @@ const (
 	CmdGetXAttr        uint8 = 31
 	CmdListXAttr       uint8 = 32
 	CmdRemoveXAttr     uint8 = 33
+
+	CmdGetReliableResponse   uint8 = 34
+	CmdAdvanceReliableCursor uint8 = 35
 )
 
 const (
@@ -71,7 +74,9 @@ const (
 	ErrorCrossDevice        uint8 = 18
 	ErrorNoXAttr            uint8 = 19
 	ErrorRange              uint8 = 20
-	ErrorOFDLockConflict    uint8 = 21
+	ErrorLockConflict       uint8 = 21
+	ErrorAccepted           uint8 = 22
+	ErrorNotifyPush         uint8 = 23
 )
 
 const (
@@ -172,6 +177,11 @@ const (
 	FILELOCK_UNLOCK    uint8 = 0
 	FILELOCK_READLOCK  uint8 = 1
 	FILELOCK_WRITELOCK uint8 = 2
+)
+
+const (
+	LOCK_DOMAIN_POSIX_OFD uint8 = 0
+	LOCK_DOMAIN_FLOCK     uint8 = 1
 )
 
 const (

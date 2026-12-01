@@ -33,7 +33,6 @@ type MountOption struct {
 	EnableFuseLog      bool
 	FuseFsName         string
 	FsIds              util.FsIds
-	FlockMode          session.FlockMode
 	AllowedXAttrPrefix []string
 	DisableXAttrAppend bool
 }

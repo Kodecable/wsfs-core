@@ -9,7 +9,7 @@ import (
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/util"
 
-	"github.com/hanwen/go-fuse/v2/fuse"
+	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
 func TestAttrFromFileInfo(t *testing.T) {

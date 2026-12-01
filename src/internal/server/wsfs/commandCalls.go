@@ -229,7 +229,8 @@ func (s *session) doCommandCall(clientMark, cmd uint8, r io.Reader) {
 		if err != nil {
 			goto BadCmdFormat
 		}
-		s.cmdGroup.Go(func() error {
+		s.reliableAccepted(clientMark)
+		s.reliableGroup.Go(func() error {
 			s.cmdRename(clientMark, req)
 			return nil
 		})
@@ -293,7 +294,8 @@ func (s *session) doCommandCall(clientMark, cmd uint8, r io.Reader) {
 		if err != nil {
 			goto BadCmdFormat
 		}
-		s.cmdGroup.Go(func() error {
+		s.reliableAccepted(clientMark)
+		s.reliableGroup.Go(func() error {
 			s.cmdGetFileLock(clientMark, req)
 			return nil
 		})
@@ -304,7 +306,8 @@ func (s *session) doCommandCall(clientMark, cmd uint8, r io.Reader) {
 		if err != nil {
 			goto BadCmdFormat
 		}
-		s.cmdGroup.Go(func() error {
+		s.reliableAccepted(clientMark)
+		s.reliableGroup.Go(func() error {
 			s.cmdSetFileLock(clientMark, req)
 			return nil
 		})
@@ -315,7 +318,8 @@ func (s *session) doCommandCall(clientMark, cmd uint8, r io.Reader) {
 		if err != nil {
 			goto BadCmdFormat
 		}
-		s.cmdGroup.Go(func() error {
+		s.reliableAccepted(clientMark)
+		s.reliableGroup.Go(func() error {
 			s.cmdSetFileLockWait(clientMark, req)
 			return nil
 		})
@@ -339,7 +343,8 @@ func (s *session) doCommandCall(clientMark, cmd uint8, r io.Reader) {
 			s.releaseFastBuffer(dataBuf)
 			goto BadCmdFormat
 		}
-		s.cmdGroup.Go(func() error {
+		s.reliableAccepted(clientMark)
+		s.reliableGroup.Go(func() error {
 			defer s.releaseFastBuffer(dataBuf)
 			s.cmdSetXAttr(clientMark, req)
 			return nil
@@ -378,11 +383,49 @@ func (s *session) doCommandCall(clientMark, cmd uint8, r io.Reader) {
 			return nil
 		})
 		return
+	case wsfsprotocol.CmdGetReliableResponse:
+		var req wsfsprotocol.CmdGetReliableResponseStruct
+		err := wsfsprotocol.ReadCmdGetReliableResponseStructFromReader(&req, r)
+		if err != nil {
+			goto BadCmdFormat
+		}
+		s.cmdGroup.Go(func() error {
+			s.cmdGetReliableResponse(clientMark, req)
+			return nil
+		})
+		return
+	case wsfsprotocol.CmdAdvanceReliableCursor:
+		var req wsfsprotocol.CmdAdvanceReliableCursorStruct
+		err := wsfsprotocol.ReadCmdAdvanceReliableCursorStructFromReader(&req, r)
+		if err != nil {
+			goto BadCmdFormat
+		}
+		s.cmdGroup.Go(func() error {
+			s.cmdAdvanceReliableCursor(clientMark, req)
+			return nil
+		})
+		return
 	default:
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "Unknown command")
 	}
 	return
 BadCmdFormat:
+	if isReliableCommand(cmd) {
+		s.reliableAccepted(clientMark)
+		s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "Bad command format")
+		return
+	}
 	s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "Bad command format")
 	return
+}
+
+// isReliableCommand reports whether cmd delivers its result through the reliable
+// response channel. It is generated from the same set that installs the
+// acceptance entry, so the two cannot drift apart.
+func isReliableCommand(cmd uint8) bool {
+	switch cmd {
+	case wsfsprotocol.CmdGetFileLock, wsfsprotocol.CmdRename, wsfsprotocol.CmdSetFileLock, wsfsprotocol.CmdSetFileLockWait, wsfsprotocol.CmdSetXAttr:
+		return true
+	}
+	return false
 }

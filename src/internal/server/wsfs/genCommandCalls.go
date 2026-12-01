@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 )
 
@@ -27,6 +28,17 @@ var selfManagedBufferCommands = map[string]bool{
 	"CmdWriteStreamData": true,
 }
 
+// reliableCommands deliver their result through the reliable response channel
+// instead of a direct response. They run in their own group so that a blocking
+// lock wait does not hold up connection shutdown.
+var reliableCommands = map[string]bool{
+	"CmdGetFileLock":     true,
+	"CmdSetFileLock":     true,
+	"CmdSetFileLockWait": true,
+	"CmdRename":          true,
+	"CmdSetXAttr":        true,
+}
+
 type command struct {
 	ConstName         string
 	StructName        string
@@ -34,6 +46,15 @@ type command struct {
 	HasBytes          bool
 	Sync              bool
 	SelfManagedBuffer bool
+}
+
+func sortedKeys(m map[string]bool) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }
 
 func parseBytesStructs(srcPath string) (map[string]bool, error) {
@@ -138,7 +159,16 @@ func genCommandCalls(commands []command, packageName string) ([]byte, error) {
 					fmt.Fprintf(&buf, "s.releaseFastBuffer(dataBuf)\n")
 				}
 			} else {
-				fmt.Fprintf(&buf, "s.cmdGroup.Go(func() error {\n")
+				group := "cmdGroup"
+				if reliableCommands[cmd.ConstName] {
+					group = "reliableGroup"
+					// The acceptance entry is appended when the message is
+					// received, before the handler runs: a client that drains
+					// the channel uses its absence to conclude the request was
+					// never received.
+					fmt.Fprintf(&buf, "s.reliableAccepted(clientMark)\n")
+				}
+				fmt.Fprintf(&buf, "s.%s.Go(func() error {\n", group)
 				if cmd.SelfManagedBuffer {
 					fmt.Fprintf(&buf, "s.%s(clientMark, req, dataBuf)\n", cmd.MethodName)
 				} else {
@@ -157,7 +187,16 @@ func genCommandCalls(commands []command, packageName string) ([]byte, error) {
 			if cmd.Sync {
 				fmt.Fprintf(&buf, "s.%s(clientMark, req)\n", cmd.MethodName)
 			} else {
-				fmt.Fprintf(&buf, "s.cmdGroup.Go(func() error {\n")
+				group := "cmdGroup"
+				if reliableCommands[cmd.ConstName] {
+					group = "reliableGroup"
+					// The acceptance entry is appended when the message is
+					// received, before the handler runs: a client that drains
+					// the channel uses its absence to conclude the request was
+					// never received.
+					fmt.Fprintf(&buf, "s.reliableAccepted(clientMark)\n")
+				}
+				fmt.Fprintf(&buf, "s.%s.Go(func() error {\n", group)
 				fmt.Fprintf(&buf, "s.%s(clientMark, req)\n", cmd.MethodName)
 				fmt.Fprintf(&buf, "return nil\n")
 				fmt.Fprintf(&buf, "})\n")
@@ -170,8 +209,29 @@ func genCommandCalls(commands []command, packageName string) ([]byte, error) {
 	fmt.Fprintf(&buf, "}\n")
 	fmt.Fprintf(&buf, "return\n")
 	fmt.Fprintf(&buf, "BadCmdFormat:\n")
+	fmt.Fprintf(&buf, "if isReliableCommand(cmd) {\n")
+	fmt.Fprintf(&buf, "s.reliableAccepted(clientMark)\n")
+	fmt.Fprintf(&buf, "s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, \"Bad command format\")\n")
+	fmt.Fprintf(&buf, "return\n")
+	fmt.Fprintf(&buf, "}\n")
 	fmt.Fprintf(&buf, "s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, \"Bad command format\")\n")
 	fmt.Fprintf(&buf, "return\n")
+	fmt.Fprintf(&buf, "}\n")
+
+	fmt.Fprintf(&buf, "\n// isReliableCommand reports whether cmd delivers its result through the reliable\n")
+	fmt.Fprintf(&buf, "// response channel. It is generated from the same set that installs the\n")
+	fmt.Fprintf(&buf, "// acceptance entry, so the two cannot drift apart.\n")
+	fmt.Fprintf(&buf, "func isReliableCommand(cmd uint8) bool {\n")
+	fmt.Fprintf(&buf, "switch cmd {\ncase ")
+	for i, name := range sortedKeys(reliableCommands) {
+		if i > 0 {
+			fmt.Fprintf(&buf, ", ")
+		}
+		fmt.Fprintf(&buf, "wsfsprotocol.%s", name)
+	}
+	fmt.Fprintf(&buf, ":\nreturn true\n")
+	fmt.Fprintf(&buf, "}\n")
+	fmt.Fprintf(&buf, "return false\n")
 	fmt.Fprintf(&buf, "}\n")
 
 	return format.Source(buf.Bytes())
