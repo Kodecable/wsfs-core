@@ -4,6 +4,9 @@ package unix
 
 import (
 	"context"
+	"os"
+	"strconv"
+	"strings"
 	"syscall"
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/share/wsfsprotocol/lockstate"
@@ -79,11 +82,40 @@ func lockRangeOf(lock wsfsprotocol.FileLockInfo) (start, end uint64) {
 	return lock.Start, lock.Start + lock.Size
 }
 
+// callerPid returns the process id of the FUSE caller. The request header
+// carries the id of the thread that issued the syscall, while a POSIX lock
+// owner is a process and F_GETLK must report a process id: the mount asks the
+// kernel for the thread group of that thread.
 func callerPid(ctx context.Context) uint32 {
-	if caller, ok := fuse.FromContext(ctx); ok {
-		return caller.Pid
+	caller, ok := fuse.FromContext(ctx)
+	if !ok {
+		return 0
 	}
-	return 0
+	return processID(caller.Pid)
+}
+
+// processID resolves a thread id to its thread group id. The mapping is not
+// cached: thread ids are reused once they wrap around, and a cached entry
+// could then name a thread of another process. The caller thread is still
+// blocked in the fcntl call while the mount handles the request, so its entry
+// is present; one small procfs read per successful lock set costs far less
+// than the round trip to the server.
+func processID(tid uint32) uint32 {
+	raw, err := os.ReadFile("/proc/" + strconv.Itoa(int(tid)) + "/status")
+	if err != nil {
+		return tid
+	}
+	for _, line := range strings.Split(string(raw), "\n") {
+		rest, ok := strings.CutPrefix(line, "Tgid:")
+		if !ok {
+			continue
+		}
+		if n, err := strconv.ParseUint(strings.TrimSpace(rest), 10, 32); err == nil {
+			return uint32(n)
+		}
+		return tid
+	}
+	return tid
 }
 
 // flushLockOwner returns the owner token of the closing process that the
