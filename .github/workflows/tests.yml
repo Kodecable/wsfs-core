@@ -140,6 +140,62 @@ jobs:
           path: run/mount-blackbox
           if-no-files-found: ignore
 
+  blackbox-linux-workloads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: |
+            src/go.sum
+            tests/mount-blackbox/go.sum
+
+      - name: Install FUSE and workload tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fuse3 sqlite3 gcc make
+          test -c /dev/fuse
+
+      - name: Prepare Lua resources
+        run: |
+          dir="${RUNNER_TEMP}/lua-res"
+          mkdir -p "${dir}"
+          curl -fsSL -o "${RUNNER_TEMP}/lua-src.tar.gz" https://www.lua.org/ftp/lua-5.4.8.tar.gz
+          curl -fsSL -o "${RUNNER_TEMP}/lua-tests.tar.gz" https://www.lua.org/tests/lua-5.4.8-tests.tar.gz
+          tar -xzf "${RUNNER_TEMP}/lua-src.tar.gz" -C "${dir}" --strip-components=1
+          tar -xzf "${RUNNER_TEMP}/lua-tests.tar.gz" -C "${dir}"
+          mv "${dir}/lua-5.4.8-tests" "${dir}/testes"
+          test -d "${dir}/src"
+          test -d "${dir}/testes"
+
+      - name: Build wsfs
+        working-directory: src
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          mkdir -p ../build
+          go build -o ../build/wsfs-linux-amd64 .
+
+      - name: Run workloads
+        working-directory: tests/mount-blackbox
+        run: |
+          go run . \
+            --workload sqlite_contend \
+            --workload lua_build_test \
+            --workload-resource-lua-src "${RUNNER_TEMP}/lua-res" \
+            --workload-sqlite-duration 30s
+
+      - name: Upload failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blackbox-workload-artifacts
+          path: run/mount-blackbox
+          if-no-files-found: ignore
+
   blackbox-windows:
     # Linux server in WSL 2, Windows mount client on WinFsp.
     runs-on: windows-2025

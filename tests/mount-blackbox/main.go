@@ -12,6 +12,7 @@ import (
 
 	"wsfs-core-mount-blackbox/cases"
 	"wsfs-core-mount-blackbox/harness"
+	"wsfs-core-mount-blackbox/workloads"
 )
 
 func main() {
@@ -19,6 +20,11 @@ func main() {
 }
 
 func run() int {
+	// A lock case starts this binary again to play a scripted actor process.
+	if handled, code := cases.RunLockActorFromEnv(); handled {
+		return code
+	}
+
 	var (
 		wsfsBin       = flag.String("wsfs-bin", defaultWsfsBin(), "Path to wsfs executable")
 		workRoot      = flag.String("work-root", defaultWorkRoot(), "Directory for per-case work artifacts")
@@ -31,6 +37,13 @@ func run() int {
 		structTimeout = flag.Int("struct-timeout", 0, "Mount --struct-timeout seconds")
 		timeout       = flag.Duration("timeout", 30*time.Second, "Per-case timeout")
 	)
+	var workloadNames []string
+	flag.Func("workload", "Run a workload instead of cases; may be repeated", func(value string) error {
+		workloadNames = append(workloadNames, value)
+		return nil
+	})
+	workloadSQLiteDuration := flag.Duration("workload-sqlite-duration", 30*time.Second, "sqlite_contend: how long the instances compete")
+	workloadLuaSrc := flag.String("workload-resource-lua-src", "", "Directory with src/ and testes/ for the lua_build_test workload")
 	flag.Parse()
 
 	wsfsPath, err := selectWsfsBinary(*wsfsBin, flagWasSet("wsfs-bin"), os.Getenv("WSFS_BIN"))
@@ -47,7 +60,14 @@ func run() int {
 				fmt.Println(info.Name)
 			}
 		}
+		for _, w := range workloads.List() {
+			fmt.Printf("%s [workload]\n", w.Name())
+		}
 		return 0
+	}
+
+	if len(workloadNames) > 0 {
+		return runWorkloads(wsfsPath, *workRoot, *structTimeout, *keepWork, workloadNames, *workloadSQLiteDuration, *workloadLuaSrc)
 	}
 
 	selected, err := cases.Lookup(flag.Args(), *advanced)
@@ -133,6 +153,74 @@ func run() int {
 		fmt.Printf(", %d skipped", skips)
 	}
 	fmt.Println()
+	return 0
+}
+
+func runWorkloads(wsfsPath, workRoot string, structTimeout int, keepWork bool, names []string, sqliteDuration time.Duration, luaSrc string) int {
+	selected := make([]harness.Workload, 0, len(names))
+	for _, name := range names {
+		w, ok := workloads.Lookup(name)
+		if !ok {
+			fmt.Fprintf(os.Stderr, "unknown workload %q\n", name)
+			return 2
+		}
+		selected = append(selected, w)
+	}
+
+	runner, err := harness.NewRunner(harness.Config{
+		WsfsBin:       wsfsPath,
+		WorkRoot:      workRoot,
+		StructTimeout: structTimeout,
+		KeepWork:      keepWork,
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 2
+	}
+	if err := runner.Prepare(); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		_ = runner.Close()
+		return 2
+	}
+
+	failures := 0
+	for _, w := range selected {
+		fmt.Printf("=== RUN   %s [workload]\n", w.Name())
+		ctx, cancel := context.WithTimeout(context.Background(), w.Timeout())
+		result := runner.RunWorkload(ctx, w, harness.WorkloadOptions{SQLiteDuration: sqliteDuration, LuaSrcDir: luaSrc})
+		cancel()
+
+		if result.Err == nil {
+			fmt.Printf("--- PASS: %s\n", w.Name())
+			for _, line := range result.Summary {
+				fmt.Printf("    %s\n", line)
+			}
+			continue
+		}
+		failures++
+		fmt.Printf("--- FAIL: %s\n", w.Name())
+		fmt.Printf("    workdir: %s\n", result.WorkDir)
+		fmt.Printf("    error: %v\n", result.Err)
+		for _, line := range result.Summary {
+			fmt.Printf("    %s\n", line)
+		}
+		printLogTail("server.log", filepath.Join(result.WorkDir, "logs", "server.log"))
+		if mounts, _ := filepath.Glob(filepath.Join(result.WorkDir, "logs", "mount-*.log")); len(mounts) > 0 {
+			for _, path := range mounts {
+				printLogTail(filepath.Base(path), path)
+			}
+		}
+		printLogTail("workload.log", filepath.Join(result.WorkDir, "logs", "workload.log"))
+	}
+	if err := runner.Close(); err != nil {
+		failures++
+		fmt.Fprintf(os.Stderr, "close test environment: %v\n", err)
+	}
+	if failures != 0 {
+		fmt.Printf("\nFAIL: %d workload(s) failed\n", failures)
+		return 1
+	}
+	fmt.Printf("\nPASS: %d workload(s)\n", len(selected))
 	return 0
 }
 

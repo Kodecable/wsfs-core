@@ -60,6 +60,8 @@ type Result struct {
 	Name    string
 	WorkDir string
 	Err     error
+	// Summary carries workload-provided details for the report.
+	Summary []string
 }
 
 type Runner struct {

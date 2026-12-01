@@ -128,3 +128,36 @@ Advanced Linux coverage adds:
 
 Run this suite after changes to mount behavior, protocol handling, caching, or
 the associated filesystem operation paths.
+
+## Workloads
+
+Workloads are longer scenarios with more freedom than cases: several client
+mounts of one server, external tools, and durations measured in minutes. They
+are opt-in and never run as part of the case suite.
+
+```bash
+go run . --list
+go run . --workload sqlite_contend --workload-sqlite-duration 30s
+go run . --workload lua_build_test --workload-resource-lua-src /path/to/lua-res
+```
+
+| Workload | Mounts | Requirements | What it checks |
+| --- | --- | --- | --- |
+| `sqlite_contend` | 2 | `sqlite3`, `sh` | Three processes on two mounts update one database for `--workload-sqlite-duration` (default 30s). The final counter must equal the transactions every instance believes it committed, `PRAGMA integrity_check` must be `ok`, and no journal may be left behind. |
+| `lua_build_test` | 1 | `gcc`, `make`, `ar` | Copies a prepared Lua 5.4 source and official test tree into a mount, builds it there, then runs `./lua -e "_U=true" all.lua` and requires `final OK`. |
+
+The Lua resource directory must contain `src/` and `testes/`:
+
+```bash
+curl -fsSL -o lua.tar.gz https://www.lua.org/ftp/lua-5.4.8.tar.gz
+curl -fsSL -o lua-tests.tar.gz https://www.lua.org/tests/lua-5.4.8-tests.tar.gz
+mkdir -p lua-res
+tar -xzf lua.tar.gz -C lua-res --strip-components=1
+tar -xzf lua-tests.tar.gz -C lua-res
+mv lua-res/lua-5.4.8-tests lua-res/testes
+```
+
+Workloads start their own server, so `--endpoint` is rejected. A passing
+workload prints a short summary (transaction counts, build and test durations,
+database checks); the workload log and the per-mount logs are kept under
+`--work-root` on failure.
