@@ -39,6 +39,24 @@ func TestSqliteContendLocal(t *testing.T) {
 	}
 }
 
+func TestGitRepoLocal(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git is not installed")
+	}
+	dir := t.TempDir()
+	env := &harness.WorkloadEnv{
+		Name:    "git_repo",
+		Root:    dir,
+		LogsDir: dir,
+		LogPath: filepath.Join(dir, "workload.log"),
+		Mounts:  []harness.Mount{{Index: 0, Dir: dir}},
+	}
+	if err := (gitRepo{}).Run(context.Background(), env); err != nil {
+		raw, _ := os.ReadFile(env.LogPath)
+		t.Fatalf("%v\nlog:\n%s", err, raw)
+	}
+}
+
 func TestLuaBuildLocal(t *testing.T) {
 	src := os.Getenv("WSFS_LUA_SRC")
 	if src == "" {

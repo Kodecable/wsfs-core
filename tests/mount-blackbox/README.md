@@ -139,12 +139,14 @@ are opt-in and never run as part of the case suite.
 go run . --list
 go run . --workload sqlite_contend --workload-sqlite-duration 30s
 go run . --workload lua_build_test --workload-resource-lua-src /path/to/lua-res
+go run . --workload git_repo
 ```
 
 | Workload | Mounts | Requirements | What it checks |
 | --- | --- | --- | --- |
 | `sqlite_contend` | 2 | `sqlite3`, `sh` | Three processes on two mounts update one database for `--workload-sqlite-duration` (default 30s). The final counter must equal the transactions every instance believes it committed, `PRAGMA integrity_check` must be `ok`, and no journal may be left behind. |
 | `lua_build_test` | 1 | `gcc`, `make`, `ar` | Copies a prepared Lua 5.4 source and official test tree into a mount, builds it there, then runs `./lua -e "_U=true" all.lua` and requires `final OK`. |
+| `git_repo` | 1 | `git` | Creates 2000 files of 4 KiB in eight directories at two levels inside a mount, commits them, clones the repository inside the same mount, and requires `git fsck --strict`, a clean `git status`, empty diffs and the same file count and sizes in the clone. |
 
 The Lua resource directory must contain `src/` and `testes/`:
 

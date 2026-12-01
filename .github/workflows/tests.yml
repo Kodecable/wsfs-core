@@ -185,6 +185,7 @@ jobs:
           go run . \
             --workload sqlite_contend \
             --workload lua_build_test \
+            --workload git_repo \
             --workload-resource-lua-src "${RUNNER_TEMP}/lua-res" \
             --workload-sqlite-duration 30s
 
