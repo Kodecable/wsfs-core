@@ -1211,7 +1211,14 @@ func verifyStorageInterleavedRandomReadWrite8x64MiB(_ context.Context, env *harn
 }
 
 func setupRandomReaddirWalkDeepFanout(_ context.Context, env *harness.Env) error {
-	counts := []int{16, 32, 64, 128, 256, 800, 1200, 1600}
+	counts := walkCounts()
+	if runtime.GOOS == "windows" {
+		total := 0
+		for _, count := range counts {
+			total += count * 6
+		}
+		fmt.Printf("note: random_readdir_walk_deep_fanout runs with a reduced tree on Windows (%d files)\n", total)
+	}
 	for rootIdx, count := range counts {
 		root := filepath.Join(env.MountDir, fmt.Sprintf("walk-root-%02d", rootIdx))
 		if err := os.MkdirAll(root, 0o755); err != nil {
@@ -1235,6 +1242,16 @@ func setupRandomReaddirWalkDeepFanout(_ context.Context, env *harness.Env) error
 		}
 	}
 	return nil
+}
+
+// walkCounts returns the number of files per level for
+// random_readdir_walk_deep_fanout. Windows' userspace filesystem layer is much
+// slower than FUSE, so the tree is about twenty times smaller there.
+func walkCounts() []int {
+	if runtime.GOOS == "windows" {
+		return []int{1, 2, 4, 8, 16, 40, 60, 80}
+	}
+	return []int{16, 32, 64, 128, 256, 800, 1200, 1600}
 }
 
 func randomReaddirWalkDeepFanout(_ context.Context, env *harness.Env) error {
@@ -1364,7 +1381,7 @@ func assertFileBytes(path string, want []byte) error {
 }
 
 func walkRootCount(rootIdx int) (int, error) {
-	counts := []int{16, 32, 64, 128, 256, 800, 1200, 1600}
+	counts := walkCounts()
 	if rootIdx < 0 || rootIdx >= len(counts) {
 		return 0, fmt.Errorf("invalid walk root index %d", rootIdx)
 	}
