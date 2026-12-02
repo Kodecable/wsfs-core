@@ -221,7 +221,7 @@ func (s *session) cmdReadDir(clientMark uint8, req wsfsprotocol.CmdReadDirStruct
 
 	f, err := os.Open(apath)
 	if err != nil {
-		s.writeRspError(clientMark, osErrCode(err), "open dir failed")
+		s.writeRspError(clientMark, wsfsErrCode(err), "open dir failed")
 		return
 	}
 	defer func() {
@@ -236,7 +236,7 @@ func (s *session) cmdReadDir(clientMark uint8, req wsfsprotocol.CmdReadDirStruct
 	for {
 		dirents, readdirerr := f.ReadDir(16)
 		if readdirerr != nil && !errors.Is(readdirerr, io.EOF) {
-			s.writeRspError(clientMark, osErrCode(readdirerr), "read dir failed")
+			s.writeRspError(clientMark, wsfsErrCode(readdirerr), "read dir failed")
 			break
 		}
 
@@ -293,7 +293,7 @@ func (s *session) cmdGetAttr(clientMark uint8, req wsfsprotocol.CmdGetAttrStruct
 	}
 	return
 BAD:
-	s.writeRspError(clientMark, osErrCode(err), "syscall error")
+	s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 }
 
 func (s *session) lookupDirentSafe(dirBase string, entry fs.DirEntry) wsfsprotocol.Dirent {
@@ -410,7 +410,7 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 
 	f, err := os.Open(apath)
 	if err != nil {
-		s.writeRspError(clientMark, osErrCode(err), "open dir failed")
+		s.writeRspError(clientMark, wsfsErrCode(err), "open dir failed")
 		return
 	}
 	defer f.Close()
@@ -418,7 +418,7 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 	// 探测根目录是否超出 prefetch 门槛；ROOT 结果始终完整返回。
 	first, err := f.ReadDir(maxRootEntriesForPrefetch + 1)
 	if err != nil && !errors.Is(err, io.EOF) {
-		s.writeRspError(clientMark, osErrCode(err), "read dir failed")
+		s.writeRspError(clientMark, wsfsErrCode(err), "read dir failed")
 		return
 	}
 	disablePrefetch := len(first) > maxRootEntriesForPrefetch
@@ -451,7 +451,7 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			putBuf(rsp)
-			s.writeRspError(clientMark, osErrCode(err), "read dir failed")
+			s.writeRspError(clientMark, wsfsErrCode(err), "read dir failed")
 			return
 		}
 		if errors.Is(err, io.EOF) || len(more) == 0 {

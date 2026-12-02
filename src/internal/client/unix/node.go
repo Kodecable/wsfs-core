@@ -343,6 +343,16 @@ func OpenFlagFromSys(in int) (out uint32, ok bool) {
 	return out, true
 }
 
+// openFlagErrno maps a rejected open(2) flag set to the errno the caller
+// expects. An access mode that sets both O_WRONLY and O_RDWR (the value 3) is
+// an invalid argument; anything else is a valid set this client cannot carry.
+func openFlagErrno(flags uint32) syscall.Errno {
+	if flags&uint32(unix.O_ACCMODE) == uint32(unix.O_ACCMODE) {
+		return syscall.EINVAL
+	}
+	return syscall.ENOTSUP
+}
+
 var _ = (fusefs.NodeCreater)((*fsNode)(nil))
 
 func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (inode *fusefs.Inode, fh fusefs.FileHandle, fuseFlags uint32, errno syscall.Errno) {
@@ -353,7 +363,7 @@ func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uin
 	wsfsFlag, ok := OpenFlagFromSys(int(flags))
 	if !ok {
 		log.Debug().Uint32("Flags", flags).Msg("Unsupported create flags")
-		return nil, nil, 0, syscall.ENOTSUP
+		return nil, nil, 0, openFlagErrno(flags)
 	}
 
 	fd, code := n.fsdata.session.CmdOpen(p, wsfsFlag|wsfsprotocol.O_CREAT, mode)
@@ -425,7 +435,7 @@ func (n *fsNode) Open(_ context.Context, flags uint32) (fh fusefs.FileHandle, fu
 	wsfsFlag, ok := OpenFlagFromSys(int(flags))
 	if !ok {
 		log.Debug().Uint32("Flags", flags).Msg("Unsupported open flags")
-		return nil, 0, syscall.ENOTSUP
+		return nil, 0, openFlagErrno(flags)
 	}
 
 	fd, code := n.fsdata.session.CmdOpen(n.path(), wsfsFlag, 0o644)
