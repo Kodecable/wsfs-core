@@ -43,6 +43,25 @@ var pjdfstestExpectedFailureDirs = map[string]string{
 	"link":   "hard links are disabled on the test server (WSFS.EnableLink)",
 }
 
+// pjdfstestPathMaxReason is the cause shared by the path-length tests: they
+// build a name close to PATH_MAX and expect the operation to succeed, but the
+// server prepends its storage root to every path it hands to the host, so the
+// host rejects the combined path with ENAMETOOLONG.
+const pjdfstestPathMaxReason = "path reaches the host PATH_MAX once the server prepends its storage prefix"
+
+// pjdfstestExpectedFailureFiles lists the single files whose failures have a
+// known cause that is not tied to a whole directory.
+var pjdfstestExpectedFailureFiles = map[string]string{
+	"chmod/03.t":     pjdfstestPathMaxReason,
+	"ftruncate/03.t": pjdfstestPathMaxReason,
+	"mkdir/03.t":     pjdfstestPathMaxReason,
+	"open/03.t":      pjdfstestPathMaxReason,
+	"rename/02.t":    pjdfstestPathMaxReason,
+	"rmdir/03.t":     pjdfstestPathMaxReason,
+	"truncate/03.t":  pjdfstestPathMaxReason,
+	"unlink/03.t":    pjdfstestPathMaxReason,
+}
+
 // pjdfstestFreeBSDDirs are the directories whose files exit immediately on a
 // non-FreeBSD system. Running them would only add trivial passes.
 var pjdfstestFreeBSDDirs = map[string]bool{
@@ -118,7 +137,7 @@ func (pjdfstestWorkload) Run(ctx context.Context, env *harness.WorkloadEnv) erro
 	total := len(selected) + skippedRoot + skippedOS
 	env.Note("test files: %d selected of %d in %s", len(selected), total, testsDir)
 	env.Note("skipped: %d need root (chown/-u/-g), %d are FreeBSD-only", skippedRoot, skippedOS)
-	env.Note("known wsfs gaps treated as expected failures: mknod, mkfifo, link")
+	env.Note("known wsfs gaps treated as expected failures: mknod, mkfifo, link, PATH_MAX paths")
 
 	workDir := filepath.Join(env.Mounts[0].Dir, pjdfstestMountSubdir)
 	if err := os.RemoveAll(workDir); err != nil {
@@ -156,7 +175,10 @@ func (pjdfstestWorkload) Run(ctx context.Context, env *harness.WorkloadEnv) erro
 		notOKCount += res.notOK
 		todoCount += res.todo
 		rel := pjdfstestRel(testsDir, res.path)
-		reason, knownGap := pjdfstestExpectedFailureDirs[res.dir]
+		reason, knownGap := pjdfstestExpectedFailureFiles[rel]
+		if !knownGap {
+			reason, knownGap = pjdfstestExpectedFailureDirs[res.dir]
+		}
 		switch {
 		case knownGap && !res.passed:
 			expectedFailed = append(expectedFailed, rel)
