@@ -22,14 +22,16 @@ var cases = []harness.Case{}
 type testCase struct {
 	name          string
 	advanced      bool
+	mount         harness.MountOptions
 	setup         func(context.Context, *harness.Env) error
 	run           func(context.Context, *harness.Env) error
 	verify        func(context.Context, *harness.Env) error
 	verifyStorage func(context.Context, *harness.Env) error
 }
 
-func (c testCase) Name() string           { return c.name }
-func (c testCase) RequiresAdvanced() bool { return c.advanced }
+func (c testCase) Name() string                       { return c.name }
+func (c testCase) MountOptions() harness.MountOptions { return c.mount }
+func (c testCase) RequiresAdvanced() bool             { return c.advanced }
 func (c testCase) Setup(ctx context.Context, env *harness.Env) error {
 	if c.setup == nil {
 		return nil
@@ -56,7 +58,7 @@ func (c testCase) VerifyStorage(ctx context.Context, env *harness.Env) error {
 }
 
 func init() {
-	cases = append(cases,
+	base := []testCase{
 		testCase{name: "create_write_read_small", run: createWriteReadSmall, verifyStorage: verifyStorageCreateWriteReadSmall},
 		testCase{name: "overwrite_existing_file", setup: setupOverwriteExistingFile, run: overwriteExistingFile, verifyStorage: verifyStorageOverwriteExistingFile},
 		testCase{name: "append_via_std_write", run: appendViaStdWrite, verifyStorage: verifyStorageAppendViaStdWrite},
@@ -84,7 +86,31 @@ func init() {
 		testCase{name: "session_resume_existing_open_fd", run: sessionResumeExistingOpenFD, verifyStorage: verifyStorageSessionResumeExistingOpenFD},
 		testCase{name: "session_close_normal", run: sessionCloseNormal},
 		testCase{name: "sticky_bit_roundtrip", run: stickyBitRoundtrip, verifyStorage: verifyStorageStickyBitRoundtrip},
-	)
+	}
+	register(base...)
+}
+
+// register appends cases together with their cache variants.
+func register(cs ...testCase) {
+	for _, c := range cs {
+		for _, variant := range withCacheVariants(c) {
+			cases = append(cases, variant)
+		}
+	}
+}
+
+// withCacheVariants registers one case in every cache mode. The plain name
+// keeps the behaviour the suite had before the modes were selectable.
+func withCacheVariants(c testCase) []testCase {
+	cached := c
+	cached.name = c.name + "_cached"
+	cached.mount.CacheMode = harness.MountCacheDefault
+
+	noCache := c
+	noCache.name = c.name + "_no_cache"
+	noCache.mount.CacheMode = harness.MountCacheNone
+
+	return []testCase{c, cached, noCache}
 }
 
 func Lookup(names []string, advancedEnabled bool) ([]harness.Case, error) {
@@ -198,12 +224,19 @@ func appendViaStdWrite(_ context.Context, env *harness.Env) error {
 	}
 
 	want := []byte("head-tail")
+	statSize, statErr := int64(-1), error(nil)
+	if st, err := os.Stat(path); err == nil {
+		statSize = st.Size()
+	} else {
+		statErr = err
+	}
 	got, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	if !bytes.Equal(got, want) {
-		return fmt.Errorf("append mismatch: got %q want %q", got, want)
+		return fmt.Errorf("append mismatch: got %q want %q stat_size=%d stat_err=%v read_len=%d",
+			got, want, statSize, statErr, len(got))
 	}
 	return nil
 }
@@ -220,13 +253,19 @@ func truncateShrink(_ context.Context, env *harness.Env) error {
 	if err := os.Truncate(path, 4); err != nil {
 		return err
 	}
+	statSize, statErr := int64(-1), error(nil)
+	if st, err := os.Stat(path); err == nil {
+		statSize = st.Size()
+	} else {
+		statErr = err
+	}
 
 	got, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
 	if string(got) != "abcd" {
-		return fmt.Errorf("truncate shrink mismatch: got %q", got)
+		return fmt.Errorf("truncate shrink mismatch: got %q stat_size=%d stat_err=%v read_len=%d", got, statSize, statErr, len(got))
 	}
 	return nil
 }
@@ -243,6 +282,12 @@ func truncateExpand(_ context.Context, env *harness.Env) error {
 	if err := os.Truncate(path, 8); err != nil {
 		return err
 	}
+	statSize, statErr := int64(-1), error(nil)
+	if st, err := os.Stat(path); err == nil {
+		statSize = st.Size()
+	} else {
+		statErr = err
+	}
 
 	got, err := os.ReadFile(path)
 	if err != nil {
@@ -250,7 +295,8 @@ func truncateExpand(_ context.Context, env *harness.Env) error {
 	}
 	want := []byte{'a', 'b', 'c', 0, 0, 0, 0, 0}
 	if !bytes.Equal(got, want) {
-		return fmt.Errorf("truncate expand mismatch: got %v want %v", got, want)
+		return fmt.Errorf("truncate expand mismatch: got %v want %v stat_size=%d stat_err=%v read_len=%d",
+			got, want, statSize, statErr, len(got))
 	}
 	return nil
 }
@@ -1091,7 +1137,22 @@ func interleavedRandomReadWrite8x64MiB(_ context.Context, env *harness.Env) erro
 				return err
 			}
 			if nRef != nMount || !bytes.Equal(got[:nMount], want[:nRef]) {
-				return fmt.Errorf("random read mismatch file=%s off=%d size=%d", pair.name, off, size)
+				first := -1
+				for i := 0; i < nRef && i < nMount; i++ {
+					if got[i] != want[i] {
+						first = i
+						break
+					}
+				}
+				backend := make([]byte, nRef)
+				backendN, backendErr := readBackendAt(filepath.Join(env.BackendDir, pair.name), backend, off)
+				backendMatches := backendErr == nil && backendN == nRef && bytes.Equal(backend[:backendN], want[:nRef])
+				mountSize := int64(-1)
+				if st, statErr := pair.mount.Stat(); statErr == nil {
+					mountSize = st.Size()
+				}
+				return fmt.Errorf("random read mismatch file=%s off=%d size=%d read=%d/%d first_diff=%d mount_size=%d backend_read=%d backend_matches_ref=%v backend_err=%v",
+					pair.name, off, size, nRef, nMount, first, mountSize, backendN, backendMatches, backendErr)
 			}
 			continue
 		}
@@ -1458,4 +1519,20 @@ func List() []CaseInfo {
 	}
 	sort.Slice(infos, func(i, j int) bool { return infos[i].Name < infos[j].Name })
 	return infos
+}
+
+// readBackendAt reads a range directly from the server storage, bypassing the
+// mount, so a failure can tell a client-side read problem from a server-side
+// write problem.
+func readBackendAt(path string, dest []byte, off int64) (int, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return 0, err
+	}
+	defer file.Close()
+	n, err := file.ReadAt(dest, off)
+	if err == io.EOF {
+		err = nil
+	}
+	return n, err
 }

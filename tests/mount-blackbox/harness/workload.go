@@ -22,6 +22,8 @@ type Workload interface {
 	MountCount() int
 	// Requires lists external executables that must be in PATH.
 	Requires() []string
+	// MountOptions tells the runner how to start the workload's mounts.
+	MountOptions() MountOptions
 	// Timeout bounds the whole workload.
 	Timeout() time.Duration
 	Run(ctx context.Context, env *WorkloadEnv) error
@@ -175,7 +177,7 @@ func (r *Runner) RunWorkload(ctx context.Context, w Workload, opt WorkloadOption
 			res.Err = fmt.Errorf("prepare mount dir %d: %w", i, err)
 			return
 		}
-		proc, err := r.startMount(&env)
+		proc, err := r.startMount(&env, w.MountOptions())
 		if err != nil {
 			res.Err = err
 			return

@@ -18,7 +18,7 @@ import (
 )
 
 func init() {
-	cases = append(cases,
+	register(
 		testCase{name: "times_pass_through", run: timesPassThrough},
 		testCase{name: "btime_pass_through", run: btimePassThrough},
 		testCase{name: "inode_identity_and_hardlink", run: inodeIdentityAndHardlink},

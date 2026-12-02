@@ -20,18 +20,41 @@ import (
 const testXAttrPrefix = "user.wsfs_test."
 
 type Config struct {
-	WsfsBin       string
-	WorkRoot      string
-	Endpoint      string
-	EndpointRoot  string
-	Advanced      bool
-	SudoPath      string
-	StructTimeout int
-	KeepWork      bool
+	WsfsBin      string
+	WorkRoot     string
+	Endpoint     string
+	EndpointRoot string
+	Advanced     bool
+	SudoPath     string
+	KeepWork     bool
+}
+
+// CacheMode selects how a case or workload configures the mount's caches.
+type CacheMode int
+
+const (
+	// MountCacheOff disables the metadata caches and keeps the kernel page
+	// cache. It is the default of a mount started without cache options and
+	// the mode the case suite used before the modes were selectable.
+	MountCacheOff CacheMode = iota
+	// MountCacheDefault uses the mount defaults: metadata is cached for
+	// --struct-timeout seconds (60 by default) and file data stays in the page
+	// cache for the lifetime of an open.
+	MountCacheDefault
+	// MountCacheNone disables both layers: metadata caching and the page cache
+	// (--no-cache).
+	MountCacheNone
+)
+
+// MountOptions carries the mount client options a case or workload needs.
+type MountOptions struct {
+	CacheMode CacheMode
 }
 
 type Case interface {
 	Name() string
+	// MountOptions tells the runner how to start this case's mount client.
+	MountOptions() MountOptions
 	RequiresAdvanced() bool
 	Setup(context.Context, *Env) error
 	Run(ctx context.Context, env *Env) error
@@ -102,9 +125,6 @@ func NewRunner(cfg Config) (*Runner, error) {
 	}
 	if cfg.Advanced && cfg.SudoPath == "" {
 		return nil, errors.New("sudo path is required with --advanced")
-	}
-	if cfg.StructTimeout < 0 {
-		cfg.StructTimeout = 0
 	}
 	absWorkRoot, err := filepath.Abs(cfg.WorkRoot)
 	if err != nil {
@@ -276,7 +296,7 @@ func (r *Runner) RunCase(ctx context.Context, c Case) (res Result) {
 		}
 	}()
 
-	mountProc, err = r.startMount(env)
+	mountProc, err = r.startMount(env, c.MountOptions())
 	if err != nil {
 		res.Err = err
 		return res
@@ -537,10 +557,16 @@ Path = %s
 	return os.WriteFile(path, []byte(content), 0o644)
 }
 
-func (r *Runner) startMount(env *Env) (*Process, error) {
-	args := []string{
-		"mount",
-		"--struct-timeout", fmt.Sprintf("%d", r.cfg.StructTimeout),
+func (r *Runner) startMount(env *Env, opt MountOptions) (*Process, error) {
+	args := []string{"mount"}
+	switch opt.CacheMode {
+	case MountCacheDefault:
+		// Use the mount defaults.
+	case MountCacheNone:
+		args = append(args, "--no-cache")
+	default:
+		// The case suite has always run with the metadata caches off.
+		args = append(args, "--struct-timeout", "0")
 	}
 	if r.cfg.Advanced {
 		args = append(args, "--xattr-prefix", testXAttrPrefix)

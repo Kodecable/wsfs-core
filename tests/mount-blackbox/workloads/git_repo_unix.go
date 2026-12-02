@@ -33,10 +33,11 @@ const (
 // on, plus mmap reads of the packfile.
 type gitRepo struct{}
 
-func (gitRepo) Name() string           { return "git_repo" }
-func (gitRepo) MountCount() int        { return 1 }
-func (gitRepo) Requires() []string     { return []string{"git"} }
-func (gitRepo) Timeout() time.Duration { return 10 * time.Minute }
+func (gitRepo) MountOptions() harness.MountOptions { return harness.MountOptions{} }
+func (gitRepo) Name() string                       { return "git_repo" }
+func (gitRepo) MountCount() int                    { return 1 }
+func (gitRepo) Requires() []string                 { return []string{"git"} }
+func (gitRepo) Timeout() time.Duration             { return 10 * time.Minute }
 
 func (gitRepo) Run(ctx context.Context, env *harness.WorkloadEnv) error {
 	base := filepath.Join(env.Mounts[0].Dir, "git-repo")

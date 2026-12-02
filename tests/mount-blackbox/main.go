@@ -26,16 +26,15 @@ func run() int {
 	}
 
 	var (
-		wsfsBin       = flag.String("wsfs-bin", defaultWsfsBin(), "Path to wsfs executable")
-		workRoot      = flag.String("work-root", defaultWorkRoot(), "Directory for per-case work artifacts")
-		endpoint      = flag.String("endpoint", "", "Existing WSFS endpoint; when set, only start the mount client")
-		endpointRoot  = flag.String("endpoint-work-root", "", "Relative remote work root under --endpoint")
-		advanced      = flag.Bool("advanced", false, "Enable Linux advanced filesystem cases with a managed Btrfs backend")
-		sudoPath      = flag.String("sudo", "sudo", "Privilege escalation executable for managed Btrfs setup")
-		keepWork      = flag.Bool("keep-work", false, "Keep per-case work directory on success too")
-		listCases     = flag.Bool("list", false, "List available cases and exit")
-		structTimeout = flag.Int("struct-timeout", 0, "Mount --struct-timeout seconds")
-		timeout       = flag.Duration("timeout", 30*time.Second, "Per-case timeout")
+		wsfsBin      = flag.String("wsfs-bin", defaultWsfsBin(), "Path to wsfs executable")
+		workRoot     = flag.String("work-root", defaultWorkRoot(), "Directory for per-case work artifacts")
+		endpoint     = flag.String("endpoint", "", "Existing WSFS endpoint; when set, only start the mount client")
+		endpointRoot = flag.String("endpoint-work-root", "", "Relative remote work root under --endpoint")
+		advanced     = flag.Bool("advanced", false, "Enable Linux advanced filesystem cases with a managed Btrfs backend")
+		sudoPath     = flag.String("sudo", "sudo", "Privilege escalation executable for managed Btrfs setup")
+		keepWork     = flag.Bool("keep-work", false, "Keep per-case work directory on success too")
+		listCases    = flag.Bool("list", false, "List available cases and exit")
+		timeout      = flag.Duration("timeout", 30*time.Second, "Per-case timeout")
 	)
 	var workloadNames []string
 	flag.Func("workload", "Run a workload instead of cases; may be repeated", func(value string) error {
@@ -67,7 +66,7 @@ func run() int {
 	}
 
 	if len(workloadNames) > 0 {
-		return runWorkloads(wsfsPath, *workRoot, *structTimeout, *keepWork, workloadNames, *workloadSQLiteDuration, *workloadLuaSrc)
+		return runWorkloads(wsfsPath, *workRoot, *keepWork, workloadNames, *workloadSQLiteDuration, *workloadLuaSrc)
 	}
 
 	selected, err := cases.Lookup(flag.Args(), *advanced)
@@ -77,14 +76,13 @@ func run() int {
 	}
 
 	runner, err := harness.NewRunner(harness.Config{
-		WsfsBin:       wsfsPath,
-		WorkRoot:      *workRoot,
-		Endpoint:      *endpoint,
-		EndpointRoot:  *endpointRoot,
-		Advanced:      *advanced,
-		SudoPath:      *sudoPath,
-		StructTimeout: *structTimeout,
-		KeepWork:      *keepWork,
+		WsfsBin:      wsfsPath,
+		WorkRoot:     *workRoot,
+		Endpoint:     *endpoint,
+		EndpointRoot: *endpointRoot,
+		Advanced:     *advanced,
+		SudoPath:     *sudoPath,
+		KeepWork:     *keepWork,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -156,7 +154,7 @@ func run() int {
 	return 0
 }
 
-func runWorkloads(wsfsPath, workRoot string, structTimeout int, keepWork bool, names []string, sqliteDuration time.Duration, luaSrc string) int {
+func runWorkloads(wsfsPath, workRoot string, keepWork bool, names []string, sqliteDuration time.Duration, luaSrc string) int {
 	selected := make([]harness.Workload, 0, len(names))
 	for _, name := range names {
 		w, ok := workloads.Lookup(name)
@@ -168,10 +166,9 @@ func runWorkloads(wsfsPath, workRoot string, structTimeout int, keepWork bool, n
 	}
 
 	runner, err := harness.NewRunner(harness.Config{
-		WsfsBin:       wsfsPath,
-		WorkRoot:      workRoot,
-		StructTimeout: structTimeout,
-		KeepWork:      keepWork,
+		WsfsBin:  wsfsPath,
+		WorkRoot: workRoot,
+		KeepWork: keepWork,
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)

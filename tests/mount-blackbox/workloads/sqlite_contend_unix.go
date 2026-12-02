@@ -27,7 +27,8 @@ func init() {
 // exercises cross-process and cross-client POSIX record locks.
 type sqliteContend struct{}
 
-func (sqliteContend) Name() string { return "sqlite_contend" }
+func (sqliteContend) MountOptions() harness.MountOptions { return harness.MountOptions{} }
+func (sqliteContend) Name() string                       { return "sqlite_contend" }
 func (sqliteContend) MountCount() int {
 	return 2
 }

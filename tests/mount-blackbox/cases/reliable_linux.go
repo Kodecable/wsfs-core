@@ -13,7 +13,7 @@ import (
 )
 
 func init() {
-	cases = append(cases, testCase{
+	register(testCase{
 		name:          "reliable_rename_setxattr_after_reconnect",
 		advanced:      true,
 		run:           reliableRenameSetxattrAfterReconnect,

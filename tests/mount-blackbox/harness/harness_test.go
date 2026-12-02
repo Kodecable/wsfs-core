@@ -138,6 +138,7 @@ func (s *recordingStorage) ArtifactDir() string { return s.root }
 type noopCase struct{}
 
 func (noopCase) Name() string                              { return "early_failure" }
+func (noopCase) MountOptions() MountOptions                { return MountOptions{} }
 func (noopCase) RequiresAdvanced() bool                    { return false }
 func (noopCase) Setup(context.Context, *Env) error         { return nil }
 func (noopCase) Run(context.Context, *Env) error           { return nil }

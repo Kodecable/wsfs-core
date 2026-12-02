@@ -44,6 +44,19 @@ Run one or more named cases:
 go run . create_write_read_small sticky_bit_roundtrip
 ```
 
+Cases that touch file data or metadata are registered in three cache modes, so
+the suite covers the mount's cache configuration, not just its default:
+
+| Suffix | Mount options | Metadata cache | Page cache |
+| --- | --- | --- | --- |
+| none | `--struct-timeout 0` | off | on, dropped on every open |
+| `_cached` | mount defaults | 60 seconds | on, dropped on every open |
+| `_no_cache` | `--no-cache` | off | off (direct IO) |
+
+For example `go run . rename_file_cross_dir rename_file_cross_dir_cached
+rename_file_cross_dir_no_cache`. Lock cases are independent of caching and are
+registered once.
+
 Use `--work-root` to place local logs and retained artifacts elsewhere:
 
 ```bash

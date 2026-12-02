@@ -26,7 +26,8 @@ func init() {
 // src/ and testes/.
 type luaBuildTest struct{}
 
-func (luaBuildTest) Name() string { return "lua_build_test" }
+func (luaBuildTest) MountOptions() harness.MountOptions { return harness.MountOptions{} }
+func (luaBuildTest) Name() string                       { return "lua_build_test" }
 func (luaBuildTest) MountCount() int {
 	return 1
 }

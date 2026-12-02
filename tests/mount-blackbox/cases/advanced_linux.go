@@ -18,7 +18,7 @@ import (
 )
 
 func init() {
-	cases = append(cases,
+	register(
 		testCase{name: "copy_file_range_offsets", advanced: true, run: copyFileRangeOffsets, verifyStorage: verifyStorageCopyFileRangeOffsets},
 		// Based on Linux 7.0.11 source investigation: the Linux kernel routes
 		// FICLONE and FICLONERANGE through fs/ioctl.c:ioctl_file_clone ->
@@ -29,8 +29,9 @@ func init() {
 		// testCase{name: "reflink_clone_range", advanced: true, run: reflinkCloneRange, verifyStorage: verifyStorageReflinkCloneRange},
 		testCase{name: "renameat2_noreplace_exchange", advanced: true, run: renameat2NoReplaceExchange, verifyStorage: verifyStorageRenameat2NoReplaceExchange},
 		testCase{name: "fallocate_punch_hole", advanced: true, run: fallocatePunchHole, verifyStorage: verifyStorageFallocatePunchHole},
-		testCase{name: "ofd_lock_conflict_release", advanced: true, run: ofdLockConflictRelease},
 	)
+	// Lock coverage does not depend on caching, so it is registered once.
+	cases = append(cases, testCase{name: "ofd_lock_conflict_release", advanced: true, run: ofdLockConflictRelease})
 }
 
 func copyFileRangeOffsets(_ context.Context, env *harness.Env) error {
@@ -257,7 +258,25 @@ func fallocatePunchHole(_ context.Context, env *harness.Env) error {
 	}
 	copy(want[4096:8192], make([]byte, 4096))
 	if !bytes.Equal(got, want) {
-		return errors.New("punch hole content mismatch")
+		first := -1
+		for i := 0; i < len(want) && i < len(got); i++ {
+			if got[i] != want[i] {
+				first = i
+				break
+			}
+		}
+		backend, backendErr := os.ReadFile(filepath.Join(env.BackendDir, "punch-hole.bin"))
+		backendPunched := backendErr == nil && len(backend) == len(want) && bytes.Equal(backend[4096:8192], make([]byte, 4096))
+		mountSize := int64(-1)
+		mountData := 0
+		if st, statErr := os.Stat(path); statErr == nil {
+			mountSize = st.Size()
+		}
+		if raw, readErr := os.ReadFile(path); readErr == nil {
+			mountData = len(raw)
+		}
+		return fmt.Errorf("punch hole content mismatch read=%d want=%d first_diff=%d size=%d mount_size=%d mount_read=%d backend_len=%d backend_err=%v backend_punched=%v",
+			len(got), len(want), first, info.Size(), mountSize, mountData, len(backend), backendErr, backendPunched)
 	}
 	return nil
 }
