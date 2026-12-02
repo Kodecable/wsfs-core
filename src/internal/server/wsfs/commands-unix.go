@@ -150,12 +150,25 @@ func (s *session) cmdOpen(clientMark uint8, req wsfsprotocol.CmdOpenStruct) {
 		}
 	}
 
+	mode := syscallMode(fs.FileMode(req.FMode))
 	var sfd int
 	var err error
 	ignoringEINTR(func() error {
-		sfd, err = syscall.Open(apath, oflag, syscallMode(fs.FileMode(req.FMode)))
+		sfd, err = syscall.Open(apath, oflag, mode)
 		return err
 	})
+	if err == nil && req.OFlag&wsfsprotocol.O_CREAT != 0 {
+		// The kernel already applied the caller's umask to the mode, so the
+		// server's own umask must not mask it a second time. Apply the
+		// requested mode to the file that was just created.
+		ignoringEINTR(func() error {
+			err = syscall.Fchmod(sfd, mode)
+			return err
+		})
+		if err != nil {
+			_ = syscall.Close(sfd)
+		}
+	}
 
 	if err != nil {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
@@ -414,7 +427,13 @@ func (s *session) cmdMkdir(clientMark uint8, req wsfsprotocol.CmdMkdirStruct) {
 	}
 	apath := s.storage.Path + req.Path
 
-	err := syscall.Mkdir(apath, syscallMode(fs.FileMode(req.Mode)))
+	mode := syscallMode(fs.FileMode(req.Mode))
+	err := syscall.Mkdir(apath, mode)
+	if err == nil {
+		// Same umask reasoning as cmdOpen: the caller's umask is already
+		// applied, so give the new directory the requested mode.
+		err = syscall.Chmod(apath, mode)
+	}
 
 	if err != nil {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
