@@ -91,6 +91,8 @@ jobs:
 
       - name: Run mount blackbox
         working-directory: tests/mount-blackbox
+        env:
+          CGO_ENABLED: "1"
         run: go run . --timeout 120s
 
       - name: Upload failure artifacts
@@ -130,6 +132,8 @@ jobs:
 
       - name: Run advanced mount blackbox
         working-directory: tests/mount-blackbox
+        env:
+          CGO_ENABLED: "1"
         run: go run . --advanced --timeout 180s
 
       - name: Upload failure artifacts
@@ -181,6 +185,8 @@ jobs:
 
       - name: Run workloads
         working-directory: tests/mount-blackbox
+        env:
+          CGO_ENABLED: "1"
         run: |
           go run . \
             --workload sqlite_contend \
@@ -301,6 +307,8 @@ jobs:
 
       - name: Run mount blackbox against WSL server
         working-directory: tests/mount-blackbox
+        env:
+          CGO_ENABLED: "0"
         shell: pwsh
         run: |
           $wslIp = (Get-Content ../../build/wsl-ip -Raw -ErrorAction SilentlyContinue)

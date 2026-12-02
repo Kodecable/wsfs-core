@@ -24,6 +24,10 @@ func run() int {
 	if handled, code := cases.RunLockActorFromEnv(); handled {
 		return code
 	}
+	// sqlite_contend starts this binary again to run one of its clients.
+	if handled, code := workloads.RunSQLiteActorFromEnv(); handled {
+		return code
+	}
 
 	var (
 		wsfsBin      = flag.String("wsfs-bin", defaultWsfsBin(), "Path to wsfs executable")
