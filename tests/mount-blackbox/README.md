@@ -152,6 +152,7 @@ are opt-in and never run as part of the case suite.
 go run . --list
 go run . --workload sqlite_contend --workload-sqlite-duration 30s
 go run . --workload lua_build_test --workload-resource-lua-src /path/to/lua-res
+go run . --workload pjdfstest --workload-resource-pjdfstest /path/to/pjdfstest
 go run . --workload git_repo
 ```
 
@@ -160,6 +161,24 @@ go run . --workload git_repo
 | `sqlite_contend` | 2 | Linux, cgo | Three long-lived SQLite clients, two on one mount and one on the other, update one database for `--workload-sqlite-duration` (default 30s). The mounts use `--no-cache`, so each client reads the other's committed pages from the server and the workload exercises the locks rather than the cache. Every transaction uses the rollback journal (WAL is rejected), which must be created, synced and deleted through the mount. The database counter, the sum of the per-client believed counters and the row count must all equal the transactions the clients reported, `PRAGMA integrity_check` must be `ok`, and no journal may be left behind. Requires a cgo build (`CGO_ENABLED=1`). |
 | `lua_build_test` | 1 | `gcc`, `make`, `ar` | Copies a prepared Lua 5.4 source and official test tree into a mount, builds it there, then runs `./lua -e "_U=true" all.lua` and requires `final OK`. |
 | `git_repo` | 1 | `git` | Creates 2000 files of 4 KiB in eight directories at two levels inside a mount, commits them, clones the repository inside the same mount, and requires `git fsck --strict`, a clean `git status`, empty diffs and the same file count and sizes in the clone. |
+| `pjdfstest` | 1 | Linux, ext4 backing store, `prove`, `perl`, `openssl` | Runs the unprivileged functional subset of the pjdfstest POSIX system call suite through the mount. Test files that chown or run the helper with `-u`/`-g` need root and are skipped. The backing store must be ext4: the suite only sees `FUSE.WSFS`, so its filesystem-specific logic cannot detect the server's filesystem. A non-ext4 backing store fails the workload before any test runs; `--workload-pjdfstest-allow-non-ext4` runs it anyway without adjusting any expectation. Failing files under `mknod`/`mkfifo` (the protocol has no mknod command) and `link` (hard links are disabled on the test server) are expected; any other failure fails the workload. |
+
+The pjdfstest resource directory must be a built checkout, because the test
+scripts locate the helper by walking up from `tests/`:
+
+```bash
+git clone https://github.com/pjd/pjdfstest
+cd pjdfstest
+autoreconf -ifs
+./configure
+make
+```
+
+Then, from this directory:
+
+```bash
+go run . --workload pjdfstest --workload-resource-pjdfstest /path/to/pjdfstest
+```
 
 The Lua resource directory must contain `src/` and `testes/`:
 

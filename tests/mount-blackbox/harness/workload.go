@@ -33,6 +33,13 @@ type Workload interface {
 type WorkloadOptions struct {
 	SQLiteDuration time.Duration
 	LuaSrcDir      string
+
+	// PjdfstestDir points at a built pjdfstest tree: it must contain the
+	// pjdfstest executable and the tests/ directory.
+	PjdfstestDir string
+	// PjdfstestAllowNonExt4 lets the pjdfstest workload run on a backing
+	// store other than ext4. The results are not adjusted for the difference.
+	PjdfstestAllowNonExt4 bool
 }
 
 // Mount is one client mount of the workload's server.
@@ -55,6 +62,9 @@ type WorkloadEnv struct {
 	Mounts         []Mount
 	SQLiteDuration time.Duration
 	LuaSrcDir      string
+	PjdfstestDir   string
+	// PjdfstestAllowNonExt4 mirrors WorkloadOptions.PjdfstestAllowNonExt4.
+	PjdfstestAllowNonExt4 bool
 	// LogPath is the workload's own log, printed when it fails.
 	LogPath string
 
@@ -196,16 +206,18 @@ func (r *Runner) RunWorkload(ctx context.Context, w Workload, opt WorkloadOption
 	}
 
 	workloadEnv := &WorkloadEnv{
-		Name:           w.Name(),
-		Root:           root,
-		BackendDir:     base.BackendDir,
-		LogsDir:        base.LogsDir,
-		ServerLog:      base.ServerLog,
-		Endpoint:       base.Endpoint,
-		Mounts:         mounts,
-		SQLiteDuration: opt.SQLiteDuration,
-		LuaSrcDir:      opt.LuaSrcDir,
-		LogPath:        filepath.Join(base.LogsDir, "workload.log"),
+		Name:                  w.Name(),
+		Root:                  root,
+		BackendDir:            base.BackendDir,
+		LogsDir:               base.LogsDir,
+		ServerLog:             base.ServerLog,
+		Endpoint:              base.Endpoint,
+		Mounts:                mounts,
+		SQLiteDuration:        opt.SQLiteDuration,
+		LuaSrcDir:             opt.LuaSrcDir,
+		PjdfstestDir:          opt.PjdfstestDir,
+		PjdfstestAllowNonExt4: opt.PjdfstestAllowNonExt4,
+		LogPath:               filepath.Join(base.LogsDir, "workload.log"),
 	}
 	res.Err = w.Run(ctx, workloadEnv)
 

@@ -47,6 +47,8 @@ func run() int {
 	})
 	workloadSQLiteDuration := flag.Duration("workload-sqlite-duration", 30*time.Second, "sqlite_contend: how long the instances compete")
 	workloadLuaSrc := flag.String("workload-resource-lua-src", "", "Directory with src/ and testes/ for the lua_build_test workload")
+	workloadPjdfstestDir := flag.String("workload-resource-pjdfstest", "", "Directory of a built pjdfstest tree (pjdfstest executable and tests/)")
+	workloadPjdfstestAllowNonExt4 := flag.Bool("workload-pjdfstest-allow-non-ext4", false, "Run the pjdfstest workload even when the backing store is not ext4; results are not adjusted")
 	flag.Parse()
 
 	wsfsPath, err := selectWsfsBinary(*wsfsBin, flagWasSet("wsfs-bin"), os.Getenv("WSFS_BIN"))
@@ -70,7 +72,12 @@ func run() int {
 	}
 
 	if len(workloadNames) > 0 {
-		return runWorkloads(wsfsPath, *workRoot, *keepWork, workloadNames, *workloadSQLiteDuration, *workloadLuaSrc)
+		return runWorkloads(wsfsPath, *workRoot, *keepWork, workloadNames, harness.WorkloadOptions{
+			SQLiteDuration:        *workloadSQLiteDuration,
+			LuaSrcDir:             *workloadLuaSrc,
+			PjdfstestDir:          *workloadPjdfstestDir,
+			PjdfstestAllowNonExt4: *workloadPjdfstestAllowNonExt4,
+		})
 	}
 
 	selected, err := cases.Lookup(flag.Args(), *advanced)
@@ -158,7 +165,7 @@ func run() int {
 	return 0
 }
 
-func runWorkloads(wsfsPath, workRoot string, keepWork bool, names []string, sqliteDuration time.Duration, luaSrc string) int {
+func runWorkloads(wsfsPath, workRoot string, keepWork bool, names []string, opt harness.WorkloadOptions) int {
 	selected := make([]harness.Workload, 0, len(names))
 	for _, name := range names {
 		w, ok := workloads.Lookup(name)
@@ -188,7 +195,7 @@ func runWorkloads(wsfsPath, workRoot string, keepWork bool, names []string, sqli
 	for _, w := range selected {
 		fmt.Printf("=== RUN   %s [workload]\n", w.Name())
 		ctx, cancel := context.WithTimeout(context.Background(), w.Timeout())
-		result := runner.RunWorkload(ctx, w, harness.WorkloadOptions{SQLiteDuration: sqliteDuration, LuaSrcDir: luaSrc})
+		result := runner.RunWorkload(ctx, w, opt)
 		cancel()
 
 		if result.Err == nil {
