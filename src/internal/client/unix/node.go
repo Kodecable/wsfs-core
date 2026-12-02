@@ -44,6 +44,27 @@ type fsNode struct {
 	lockMu     sync.Mutex
 	tracker    *lockstate.Tracker
 	ownersByFD map[uint32]map[uint64]struct{}
+
+	// attrGen guards the attribute cache against replies that were in flight
+	// while the file changed.
+	attrGen atomic.Uint64
+}
+
+// invalidateAttr bumps the attribute generation and drops the cached
+// attributes. A Getattr reply that overlaps the mutation is then neither
+// stored nor served afterwards.
+func (n *fsNode) invalidateAttr() {
+	n.attrGen.Add(1)
+	wipeAttrCache(&n.attrCache)
+	// The parent's directory cache holds the attributes and the existence
+	// results captured by the last listing. A lookup served from it after a
+	// local mutation would hand the kernel the state from before the mutation
+	// (or a negative result for a file that now exists), so drop it as well.
+	if _, parent := n.Parent(); parent != nil {
+		if parentNode, ok := parent.Operations().(*fsNode); ok {
+			wipeDirCache(&parentNode.dirCache)
+		}
+	}
 }
 
 func (n *fsNode) path() string {
@@ -230,7 +251,7 @@ func (n *fsNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 			subDirCache(&childNode.dirCache, item.Child, &n.dirCache)
 		} else if item.Data != nil {
 			subDataCache(&childNode.dataCache, item.Data, &n.dirCache)
-			subAttrCache(&childNode.attrCache, fi, &n.dirCache)
+			subAttrCache(&childNode.attrCache, fi, childNode.attrGen.Load(), &n.dirCache)
 		}
 	}
 
@@ -461,7 +482,8 @@ var _ = (fusefs.NodeGetattrer)((*fsNode)(nil))
 func (n *fsNode) Getattr(_ context.Context, _ fusefs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	p := n.path()
 
-	fi, ok := getAttrCache(&n.attrCache)
+	gen := n.attrGen.Load()
+	fi, ok := getAttrCache(&n.attrCache, gen)
 	if ok {
 		attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
 		return fusefs.OK
@@ -473,7 +495,9 @@ func (n *fsNode) Getattr(_ context.Context, _ fusefs.FileHandle, out *fuse.AttrO
 		return errnoFromCode(code)
 	}
 	attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
-	saveAttrCache(&n.attrCache, fi, n.fsdata.structTimeout)
+	if n.attrGen.Load() == gen {
+		saveAttrCache(&n.attrCache, fi, gen, n.fsdata.structTimeout)
+	}
 
 	return fusefs.OK
 }
@@ -503,7 +527,7 @@ func (n *fsNode) Write(_ context.Context, f fusefs.FileHandle, data []byte, off 
 		return 0, syscall.EINVAL
 	}
 	wipeDataCache(&n.dataCache)
-	wipeAttrCache(&n.attrCache)
+	n.invalidateAttr()
 
 	count, code := n.fsdata.session.CmdWriteAt(f.(uint32), uint64(off), data)
 	logCommandFailure("write", code)
@@ -519,7 +543,7 @@ var _ = (fusefs.NodeFlusher)((*fsNode)(nil))
 func (n *fsNode) Flush(ctx context.Context, f fusefs.FileHandle) syscall.Errno {
 	n.releaseFlushedOwner(ctx, f)
 	wipeDataCache(&n.dataCache)
-	wipeAttrCache(&n.attrCache)
+	n.invalidateAttr()
 	return fusefs.OK
 }
 
@@ -554,7 +578,7 @@ func (n *fsNode) Fsync(_ context.Context, f fusefs.FileHandle, flags uint32) sys
 	}
 
 	wipeDataCache(&n.dataCache)
-	wipeAttrCache(&n.attrCache)
+	n.invalidateAttr()
 
 	code := n.fsdata.session.CmdSync(fd)
 	logCommandFailure("fsync", code)
@@ -584,7 +608,7 @@ func (n *fsNode) Allocate(_ context.Context, f fusefs.FileHandle, off uint64, si
 		return syscall.EBADF
 	}
 	wipeDataCache(&n.dataCache)
-	wipeAttrCache(&n.attrCache)
+	n.invalidateAttr()
 
 	code := n.fsdata.session.CmdAllocate(f.(uint32), mode, off, size)
 	return errnoFromCode(code)
@@ -597,7 +621,7 @@ func (n *fsNode) CopyFileRange(_ context.Context, fhIn fusefs.FileHandle, offIn 
 		return 0, syscall.ENOTSUP
 	}
 	wipeDataCache(&n.dataCache)
-	wipeAttrCache(&n.attrCache)
+	n.invalidateAttr()
 	copyed, code := n.fsdata.session.CmdCopyFileRange(fhIn.(uint32), fhOut.(uint32), offIn, offOut, len)
 	return uint32(copyed), errnoFromCode(code)
 }
@@ -665,7 +689,7 @@ func (n *fsNode) Setattr(ctx context.Context, f fusefs.FileHandle, in *fuse.SetA
 		return errnoFromCode(code)
 	}
 	wipeDataCache(&n.dataCache)
-	wipeAttrCache(&n.attrCache)
+	n.invalidateAttr()
 	// Report the new attributes back to the kernel; the bridge does not
 	// request them on its own.
 	return n.Getattr(ctx, f, out)

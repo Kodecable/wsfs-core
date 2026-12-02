@@ -21,6 +21,7 @@ type dataCache struct {
 
 type attrCache struct {
 	attr     wsfsprotocol.FileInfo
+	gen      uint64
 	expireAt time.Time
 }
 
@@ -32,16 +33,16 @@ func subDataCache(pointer *atomic.Pointer[dataCache], data []byte, father *atomi
 	pointer.Store(&dataCache{data: data, expireAt: father.Load().expireAt})
 }
 
-func subAttrCache(pointer *atomic.Pointer[attrCache], attr wsfsprotocol.FileInfo, father *atomic.Pointer[dirCache]) {
-	pointer.Store(&attrCache{attr: attr, expireAt: father.Load().expireAt})
+func subAttrCache(pointer *atomic.Pointer[attrCache], attr wsfsprotocol.FileInfo, gen uint64, father *atomic.Pointer[dirCache]) {
+	pointer.Store(&attrCache{attr: attr, gen: gen, expireAt: father.Load().expireAt})
 }
 
 func saveDirCache(pointer *atomic.Pointer[dirCache], items []session.DirItem, expire time.Duration) {
 	pointer.Store(&dirCache{items: items, expireAt: time.Now().Add(expire)})
 }
 
-func saveAttrCache(pointer *atomic.Pointer[attrCache], attr wsfsprotocol.FileInfo, expire time.Duration) {
-	pointer.Store(&attrCache{attr: attr, expireAt: time.Now().Add(expire)})
+func saveAttrCache(pointer *atomic.Pointer[attrCache], attr wsfsprotocol.FileInfo, gen uint64, expire time.Duration) {
+	pointer.Store(&attrCache{attr: attr, gen: gen, expireAt: time.Now().Add(expire)})
 }
 
 // if ok is false, cache is expired
@@ -93,13 +94,21 @@ func getDataCache(pointer *atomic.Pointer[dataCache]) ([]byte, bool) {
 	return cache.data, true
 }
 
-func getAttrCache(pointer *atomic.Pointer[attrCache]) (wsfsprotocol.FileInfo, bool) {
+// getAttrCache returns the cached attributes only when they belong to the
+// current attribute generation. A caching mutation bumps the generation, so a
+// reply that was in flight while the file changed can never be served: the
+// kernel applies the size of a Getattr reply to i_size, and a stale smaller
+// size would truncate the file as seen by readers.
+func getAttrCache(pointer *atomic.Pointer[attrCache], gen uint64) (wsfsprotocol.FileInfo, bool) {
 	cache := pointer.Load()
 	if cache == nil {
 		return wsfsprotocol.FileInfo{}, false
 	}
 	if cache.expireAt.Before(time.Now()) {
 		pointer.Store(nil)
+		return wsfsprotocol.FileInfo{}, false
+	}
+	if cache.gen != gen {
 		return wsfsprotocol.FileInfo{}, false
 	}
 	return cache.attr, true

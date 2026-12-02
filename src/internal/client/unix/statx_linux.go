@@ -19,14 +19,17 @@ var _ = (fusefs.NodeStatxer)((*fsNode)(nil))
 // ENOSYS and the kernel falls back to getattr, which cannot report the birth
 // time.
 func (n *fsNode) Statx(_ context.Context, _ fusefs.FileHandle, _ uint32, _ uint32, out *fuse.StatxOut) syscall.Errno {
-	fi, ok := getAttrCache(&n.attrCache)
+	gen := n.attrGen.Load()
+	fi, ok := getAttrCache(&n.attrCache, gen)
 	if !ok {
 		var code uint8
 		fi, code = n.fsdata.session.CmdGetAttr(n.path())
 		if code != wsfsprotocol.ErrorOK {
 			return errnoFromCode(code)
 		}
-		saveAttrCache(&n.attrCache, fi, n.fsdata.structTimeout)
+		if n.attrGen.Load() == gen {
+			saveAttrCache(&n.attrCache, fi, gen, n.fsdata.structTimeout)
+		}
 	}
 
 	var attr fuse.Attr
