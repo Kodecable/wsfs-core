@@ -41,6 +41,7 @@ var (
 	passwordSource     string
 	xattrPrefixes      []string
 	disableXAttrAppend bool
+	noCache            bool
 	debugPprofAddress  string
 )
 
@@ -54,6 +55,9 @@ var MountCmd = &cobra.Command{
 	RunE: func(c *cobra.Command, args []string) error {
 		if pingInterval != 0 && pingInterval < 10 {
 			return cmdexit.New(2, errors.New("bad ping interval: must be 0 or at least 10 seconds"))
+		}
+		if noCache {
+			structTimeout = 0
 		}
 
 		fsIds, err := resolveFsIds(c)
@@ -127,6 +131,7 @@ var MountCmd = &cobra.Command{
 			FsIds:              fsIds,
 			AllowedXAttrPrefix: xattrPrefixes,
 			DisableXAttrAppend: disableXAttrAppend,
+			NoCache:            noCache,
 		}
 		if logLevel == zerolog.TraceLevel {
 			opts.EnableFuseLog = true
@@ -176,6 +181,7 @@ func init() {
 	cmdflags.AddPasswordFlag(MountCmd.Flags(), &passwordSource)
 	MountCmd.Flags().StringArrayVar(&xattrPrefixes, "xattr-prefix", nil, "Allow xattr names with this prefix; may be repeated")
 	MountCmd.Flags().BoolVar(&disableXAttrAppend, "disable-xattr-append", false, "Return ERANGE instead of splitting oversized xattr writes")
+	MountCmd.Flags().BoolVar(&noCache, "no-cache", false, "Disable caching: implies --struct-timeout 0 and, on Linux, bypasses the page cache for file data")
 	// BSD flock is always forwarded to the server now. The option is kept so
 	// that existing scripts keep working; its value is ignored.
 	MountCmd.Flags().String("flock", "", "Deprecated: BSD flock is always forwarded to the server, this option is ignored")

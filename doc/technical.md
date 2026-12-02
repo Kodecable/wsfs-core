@@ -250,6 +250,17 @@ For xattr values that do not fit in one WSFS command, the client splits a write 
 
 Disable XAttr Append when an oversized xattr write must fail instead of being split. In that mode, the client returns `ERANGE` before sending the write. This prevents the client's append sequence but does not change the atomicity guarantees of the underlying filesystem for other xattr operations.
 
+#### Caching
+
+The Linux mount uses the kernel's FUSE caches and a matching in-memory cache of its own:
+
+- File data goes through the kernel page cache. The mount does not set `FOPEN_KEEP_CACHE`, so the cached pages are dropped every time a file is opened; within one open, repeated reads are served from memory. Writes are forwarded to the server and update the cached pages.
+- Attribute, entry, and negative lookups are cached for `--struct-timeout` seconds (60 by default). On a directory-cache hit the mount returns the remaining lifetime to the kernel, so the kernel usually answers a revalidation without contacting the mount.
+- The mount also caches directory listings for the same interval, so a lookup of a name in a cached listing is answered without contacting the server, including a negative result.
+- Every local mutation drops the affected caches. Nothing invalidates the caches when another mount or a local process changes the backend, so such changes become visible only after the interval expires or the file is reopened. Workloads that must compare against the backend read it directly rather than through a second mount.
+
+`--no-cache` disables both layers: it implies `--struct-timeout 0` and opens files with `FOPEN_DIRECT_IO`, so reads and writes bypass the page cache and every operation reaches the server. It is a consistency-first mode and correspondingly slower: each read and write becomes a round trip, with no readahead and no reuse across opens. `mmap` still uses the page cache; the mount advertises `FUSE_DIRECT_IO_ALLOW_MMAP` when the kernel offers it so shared mappings keep working, and kernels without that capability reject shared `mmap` of a direct-IO file with `ENODEV`.
+
 #### Unix Mode Bits
 
 The Unix mount client preserves the setuid, setgid, and sticky bits when translating file modes between the local mount interface and WSFS. The backend filesystem's normal permission rules still apply.

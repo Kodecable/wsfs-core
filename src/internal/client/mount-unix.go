@@ -24,7 +24,8 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 		opt.FsIds,
 		mountpoint,
 		opt.AttrTimeout,
-		opt.NegativeTimeout)
+		opt.NegativeTimeout,
+		opt.NoCache)
 	root := fsroot.NewNode()
 
 	opts := &fs.Options{
@@ -49,6 +50,12 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 			FsName:            opt.FuseFsName, // First column in "df -T"
 			Name:              "wsfs",         // Second column in "df -T" will be shown as "fuse." + Name
 		},
+	}
+	if opt.NoCache {
+		// Shared mmap is otherwise rejected on a direct-IO file. The kernel
+		// keeps the page cache coherent around direct IO for this capability
+		// and silently drops it when it does not know it.
+		opts.MountOptions.ExtraCapabilities |= fuse.CAP_DIRECT_IO_ALLOW_MMAP
 	}
 	if opt.EnableFuseLog {
 		opts.Logger = golanglog.New(os.Stderr, "", 0)

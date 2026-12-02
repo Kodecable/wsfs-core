@@ -24,16 +24,20 @@ type fileSystem struct {
 
 	structTimeout   time.Duration
 	negativeTimeout time.Duration
+	// directIO makes Open and Create return FOPEN_DIRECT_IO so that reads and
+	// writes bypass the kernel page cache.
+	directIO bool
 }
 
 func NewFS(sesseion *session.Session, fsIds util.FsIds,
-	mountpoint string, structTimeout, negativeTimeout time.Duration) *fileSystem {
+	mountpoint string, structTimeout, negativeTimeout time.Duration, directIO bool) *fileSystem {
 	return &fileSystem{
 		session:         sesseion,
 		mountpoint:      mountpoint,
 		fsIds:           fsIds,
 		structTimeout:   structTimeout,
 		negativeTimeout: negativeTimeout,
+		directIO:        directIO,
 	}
 }
 

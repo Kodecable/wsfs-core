@@ -325,6 +325,7 @@ func OpenFlagFromSys(in int) (out uint32, ok bool) {
 var _ = (fusefs.NodeCreater)((*fsNode)(nil))
 
 func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (inode *fusefs.Inode, fh fusefs.FileHandle, fuseFlags uint32, errno syscall.Errno) {
+	fuseFlags = n.openFuseFlags()
 	wipeDirCache(&n.dirCache)
 	p := filepath.Join(n.path(), name)
 
@@ -343,10 +344,10 @@ func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uin
 	in, err := n.Lookup(ctx, name, out)
 	if err != syscall.Errno(0) {
 		n.fsdata.session.CmdClose(fd)
-		return nil, nil, 0, err
+		return nil, nil, fuseFlags, err
 	}
 
-	return in, fd, 0, 0
+	return in, fd, fuseFlags, 0
 }
 
 var _ = (fusefs.NodeSymlinker)((*fsNode)(nil))
@@ -388,13 +389,14 @@ func (n *fsNode) Readlink(_ context.Context) ([]byte, syscall.Errno) {
 var _ = (fusefs.NodeOpener)((*fsNode)(nil))
 
 func (n *fsNode) Open(_ context.Context, flags uint32) (fh fusefs.FileHandle, fuseFlags uint32, errno syscall.Errno) {
+	fuseFlags = n.openFuseFlags()
 	if flags == uint32(os.O_RDONLY) {
 		if _, ok := getDataCache(&n.dataCache); ok {
 			// Reads served from the memory cache do not update atime. Only
 			// reads that reach the server let the backing filesystem update
 			// it, which keeps cached reads cheap; modern systems care little
 			// about atime.
-			return nil, 0, fusefs.OK
+			return nil, fuseFlags, fusefs.OK
 		}
 	}
 	//log.Debug().Str("Path", n.path()).Msg("Open")
@@ -407,7 +409,17 @@ func (n *fsNode) Open(_ context.Context, flags uint32) (fh fusefs.FileHandle, fu
 
 	fd, code := n.fsdata.session.CmdOpen(n.path(), wsfsFlag, 0o644)
 	logCommandFailure("open", code)
-	return fd, 0, errnoFromCode(code)
+	return fd, fuseFlags, errnoFromCode(code)
+}
+
+// openFuseFlags returns the FUSE open flags for a new file handle. In no-cache
+// mode data IO bypasses the kernel page cache, so an application sees changes
+// made through the server or another mount immediately.
+func (n *fsNode) openFuseFlags() uint32 {
+	if n.fsdata.directIO {
+		return fuse.FOPEN_DIRECT_IO
+	}
+	return 0
 }
 
 var _ = (fusefs.NodeOpendirer)((*fsNode)(nil))
