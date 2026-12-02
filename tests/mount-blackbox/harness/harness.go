@@ -42,7 +42,7 @@ const (
 	// cache for the lifetime of an open.
 	MountCacheDefault
 	// MountCacheNone disables both layers: metadata caching and the page cache
-	// (--no-cache).
+	// (--no-cache, Linux only).
 	MountCacheNone
 )
 

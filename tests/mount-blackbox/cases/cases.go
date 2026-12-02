@@ -106,11 +106,15 @@ func withCacheVariants(c testCase) []testCase {
 	cached.name = c.name + "_cached"
 	cached.mount.CacheMode = harness.MountCacheDefault
 
-	noCache := c
-	noCache.name = c.name + "_no_cache"
-	noCache.mount.CacheMode = harness.MountCacheNone
-
-	return []testCase{c, cached, noCache}
+	variants := []testCase{c, cached}
+	if runtime.GOOS == "linux" {
+		// --no-cache only exists on Linux; other platforms skip the variant.
+		noCache := c
+		noCache.name = c.name + "_no_cache"
+		noCache.mount.CacheMode = harness.MountCacheNone
+		variants = append(variants, noCache)
+	}
+	return variants
 }
 
 func Lookup(names []string, advancedEnabled bool) ([]harness.Case, error) {

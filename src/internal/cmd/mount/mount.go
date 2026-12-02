@@ -181,7 +181,11 @@ func init() {
 	cmdflags.AddPasswordFlag(MountCmd.Flags(), &passwordSource)
 	MountCmd.Flags().StringArrayVar(&xattrPrefixes, "xattr-prefix", nil, "Allow xattr names with this prefix; may be repeated")
 	MountCmd.Flags().BoolVar(&disableXAttrAppend, "disable-xattr-append", false, "Return ERANGE instead of splitting oversized xattr writes")
-	MountCmd.Flags().BoolVar(&noCache, "no-cache", false, "Disable caching: implies --struct-timeout 0 and, on Linux, bypasses the page cache for file data")
+	MountCmd.Flags().BoolVar(&noCache, "no-cache", false, "Disable caching; conflicts with --struct-timeout and bypasses the page cache for file data (Linux only)")
+	// Caching is either bounded by a timeout or off entirely; combining the two
+	// options leaves the intent ambiguous and used to be silently resolved in
+	// favour of --no-cache.
+	MountCmd.MarkFlagsMutuallyExclusive("no-cache", "struct-timeout")
 	// BSD flock is always forwarded to the server now. The option is kept so
 	// that existing scripts keep working; its value is ignored.
 	MountCmd.Flags().String("flock", "", "Deprecated: BSD flock is always forwarded to the server, this option is ignored")

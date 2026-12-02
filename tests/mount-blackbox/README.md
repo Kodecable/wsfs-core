@@ -51,11 +51,11 @@ the suite covers the mount's cache configuration, not just its default:
 | --- | --- | --- | --- |
 | none | `--struct-timeout 0` | off | on, dropped on every open |
 | `_cached` | mount defaults | 60 seconds | on, dropped on every open |
-| `_no_cache` | `--no-cache` | off | off (direct IO) |
+| `_no_cache` | `--no-cache` (Linux only) | off | off (direct IO) |
 
 For example `go run . rename_file_cross_dir rename_file_cross_dir_cached
-rename_file_cross_dir_no_cache`. Lock cases are independent of caching and are
-registered once.
+rename_file_cross_dir_no_cache`. The `_no_cache` variants are registered on
+Linux only. Lock cases are independent of caching and are registered once.
 
 Use `--work-root` to place local logs and retained artifacts elsewhere:
 

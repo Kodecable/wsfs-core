@@ -151,7 +151,7 @@ Although FUSE supports multi-user access, it is very dangerous and not recommend
 
 The mount client supports `SIGHUP`, `SIGINT`, and `SIGTERM` for graceful shutdown. When it receives one of these signals, it waits for all ongoing requests to finish and completes the WebSocket close handshake before shutting down.
 
-Caching follows the FUSE defaults: `--struct-timeout` (60 seconds by default) bounds attribute and directory caching, and file data is cached by the kernel per open. `--no-cache` disables both: it implies `--struct-timeout 0` and makes reads and writes bypass the page cache, so every operation reaches the server and changes made elsewhere are visible immediately. See [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md) for the exact behavior, including the `mmap` caveat.
+Caching follows the FUSE defaults: `--struct-timeout` (60 seconds by default) bounds attribute and directory caching, and file data is cached by the kernel per open. `--no-cache` disables both: it conflicts with `--struct-timeout`, uses a zero struct timeout and makes reads and writes bypass the page cache, so every operation reaches the server and changes made elsewhere are visible immediately. See [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md) for the exact behavior, including the `mmap` caveat.
 
 On Android, where the userspace FUSE mounting tools may be unavailable, use `--direct-mount`. This option uses the `mount` syscall and requires root privileges. For details, see [technical.md](https://github.com/Kodecable/wsfs-core/blob/main/doc/technical.md).
 
