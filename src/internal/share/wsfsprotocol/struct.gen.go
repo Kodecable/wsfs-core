@@ -66,6 +66,10 @@ func GetCmdFsStatStructRequiredSize(d CmdFsStatStruct) int {
 	return len(d.Path) + 2
 }
 
+func GetCmdGetAttrByFDStructRequiredSize(d CmdGetAttrByFDStruct) int {
+	return 4
+}
+
 func GetCmdGetAttrStructRequiredSize(d CmdGetAttrStruct) int {
 	return len(d.Path) + 2
 }
@@ -223,6 +227,10 @@ func GetRspFsStatRequiredSize(d RspFsStat) int {
 }
 
 func GetRspGetAttrRequiredSize(d RspGetAttr) int {
+	return GetFileInfoRequiredSize(d.FI) + 0
+}
+
+func GetRspGetAttrByFDRequiredSize(d RspGetAttrByFD) int {
 	return GetFileInfoRequiredSize(d.FI) + 0
 }
 
@@ -565,6 +573,42 @@ func (d CmdFsStatStruct) WriteToBuffer(buf *util.Buffer) error {
 	}
 	start := buf.Written()
 	out, payload, err := appendCmdFsStatStruct(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
+func appendCmdGetAttrByFDStruct(d CmdGetAttrByFDStruct, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// FD uint32
+	out = binary.LittleEndian.AppendUint32(out, uint32(d.FD))
+	return out, payload, nil
+}
+
+func (d CmdGetAttrByFDStruct) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendCmdGetAttrByFDStruct(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d CmdGetAttrByFDStruct) WriteToBuffer(buf *util.Buffer) error {
+	if GetCmdGetAttrByFDStructRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendCmdGetAttrByFDStruct(d, buf.Bytes[:start])
 	if err != nil {
 		return err
 	}
@@ -2233,6 +2277,45 @@ func (d RspGetAttr) WriteToBuffer(buf *util.Buffer) error {
 	return err
 }
 
+func appendRspGetAttrByFD(d RspGetAttrByFD, scratch []byte) (out []byte, payload []byte, err error) {
+	out = scratch
+	// FI FileInfo
+	out, _, err = appendFileInfo(d.FI, out)
+	if err != nil {
+		return nil, nil, err
+	}
+	return out, payload, nil
+}
+
+func (d RspGetAttrByFD) WriteAsWSMsg(w websocket.MessageWriter, scratch *[]byte) error {
+	out, payload, err := appendRspGetAttrByFD(d, *scratch)
+	if err != nil {
+		return err
+	}
+	*scratch = out
+	if len(payload) != 0 {
+		return w.WritePartsAndClose(out, payload)
+	}
+	return w.WriteAndClose(out)
+}
+
+func (d RspGetAttrByFD) WriteToBuffer(buf *util.Buffer) error {
+	if GetRspGetAttrByFDRequiredSize(d) > len(buf.Bytes)-buf.Written() {
+		return io.ErrShortBuffer
+	}
+	start := buf.Written()
+	out, payload, err := appendRspGetAttrByFD(d, buf.Bytes[:start])
+	if err != nil {
+		return err
+	}
+	buf.Grow(len(out) - start)
+	if len(payload) == 0 {
+		return nil
+	}
+	_, err = buf.Write(payload)
+	return err
+}
+
 func appendRspGetFileLock(d RspGetFileLock, scratch []byte) (out []byte, payload []byte, err error) {
 	out = scratch
 	// FileLock FileLockInfo
@@ -3268,6 +3351,16 @@ func ReadCmdFsStatStructFromReader(d *CmdFsStatStruct, r io.Reader) error {
 	return nil
 }
 
+func ReadCmdGetAttrByFDStructFromReader(d *CmdGetAttrByFDStruct, r io.Reader) error {
+	var buf [4]byte
+	// FD uint32
+	if _, err := io.ReadFull(r, buf[:4]); err != nil {
+		return err
+	}
+	d.FD = (uint32)(binary.LittleEndian.Uint32(buf[0:]))
+	return nil
+}
+
 func ReadCmdGetAttrStructFromReader(d *CmdGetAttrStruct, r io.Reader) error {
 	// Path string
 	if err := ReadStrFromReader(r, &d.Path); err != nil {
@@ -3775,6 +3868,14 @@ func ReadRspFsStatFromReader(d *RspFsStat, r io.Reader) error {
 }
 
 func ReadRspGetAttrFromReader(d *RspGetAttr, r io.Reader) error {
+	// FI FileInfo
+	if err := ReadFileInfoFromReader(&d.FI, r); err != nil {
+		return err
+	}
+	return nil
+}
+
+func ReadRspGetAttrByFDFromReader(d *RspGetAttrByFD, r io.Reader) error {
 	// FI FileInfo
 	if err := ReadFileInfoFromReader(&d.FI, r); err != nil {
 		return err

@@ -11,16 +11,20 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setPathTimes(path string, atime, mtime wsfsprotocol.Timespec) error {
+func setPathTimes(path string, atime, mtime wsfsprotocol.Timespec, followSymlink bool) error {
 	times, err := timespecPair(atime, mtime)
 	if err != nil {
 		return err
 	}
-	return unix.UtimesNanoAt(unix.AT_FDCWD, path, times, 0)
+	flags := 0
+	if !followSymlink {
+		flags = unix.AT_SYMLINK_NOFOLLOW
+	}
+	return unix.UtimesNanoAt(unix.AT_FDCWD, path, times, flags)
 }
 
 func setFDTimes(fd int, atime, mtime wsfsprotocol.Timespec) error {
-	return setPathTimes(filepath.Join("/proc/self/fd", strconv.Itoa(fd)), atime, mtime)
+	return setPathTimes(filepath.Join("/proc/self/fd", strconv.Itoa(fd)), atime, mtime, true)
 }
 
 func timespecPair(atime, mtime wsfsprotocol.Timespec) ([]unix.Timespec, error) {

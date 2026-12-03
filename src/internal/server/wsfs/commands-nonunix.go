@@ -212,6 +212,10 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 		return
 	}
 	apath := s.storage.Path + req.Path
+	if req.Flag&wsfsprotocol.SETATTR_NOFOLLOW != 0 {
+		s.writeRspError(clientMark, wsfsprotocol.ErrorNotSupport, "setting attributes without following a symlink is not supported")
+		return
+	}
 	if req.Flag&wsfsprotocol.SETATTR_SIZE != 0 {
 		if err := os.Truncate(apath, int64(req.FI.Size)); err != nil {
 			s.writeRspError(clientMark, osErrCode(err), "syscall error")
@@ -226,12 +230,34 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 		if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
 			mtime = &req.FI.MTime
 		}
-		if err := timeval.SetPathTimes(apath, atime, mtime); err != nil {
+		if err := timeval.SetPathTimes(apath, atime, mtime, true); err != nil {
 			s.writeRspError(clientMark, osErrCode(err), "syscall error")
 			return
 		}
 	}
 	s.writeRspOK(clientMark)
+}
+
+func (s *session) cmdGetAttrByFD(clientMark uint8, req wsfsprotocol.CmdGetAttrByFDStruct) {
+	rsfd, ok := s.fds.Load(req.FD)
+	if !ok {
+		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
+		return
+	}
+
+	fi, times, err := timeval.StatFD((*os.File)(rsfd.(sfd_t)))
+	if err != nil {
+		s.writeRspError(clientMark, osErrCode(err), "stat failed")
+		return
+	}
+	// An open descriptor cannot name a symbolic link, so there is no link to
+	// flatten here.
+	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
+		err = wsfsprotocol.RspGetAttrByFD{
+			FI: makeWSFSFileInfo(fi, times, s.convOwner(fi)),
+		}.WriteAsWSMsg(s.writer, &s.writeBuf)
+		s.writeDone(err)
+	}
 }
 
 func (s *session) cmdSync(clientMark uint8, req wsfsprotocol.CmdSyncStruct) {

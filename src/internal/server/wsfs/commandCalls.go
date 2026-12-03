@@ -405,6 +405,17 @@ func (s *session) doCommandCall(clientMark, cmd uint8, r io.Reader) {
 			return nil
 		})
 		return
+	case wsfsprotocol.CmdGetAttrByFD:
+		var req wsfsprotocol.CmdGetAttrByFDStruct
+		err := wsfsprotocol.ReadCmdGetAttrByFDStructFromReader(&req, r)
+		if err != nil {
+			goto BadCmdFormat
+		}
+		s.cmdGroup.Go(func() error {
+			s.cmdGetAttrByFD(clientMark, req)
+			return nil
+		})
+		return
 	default:
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "Unknown command")
 	}

@@ -67,10 +67,8 @@ func statFromFileInfo(stat *fuse.Stat_t, fi *wsfsprotocol.FileInfo) {
 	stat.Ctim = fuse.Timespec{Sec: ctime.Seconds, Nsec: ctime.Nanoseconds}
 	stat.Mtim = fuse.Timespec{Sec: fi.MTime.Seconds, Nsec: fi.MTime.Nanoseconds}
 	stat.Mode = fileMode(fi.Mode)
+	// A zero link count is meaningful: the file is open but no longer linked.
 	stat.Nlink = fi.NLink
-	if stat.Nlink == 0 {
-		stat.Nlink = 1
-	}
 	stat.Blksize = fsBlockSize
 
 	stat.Blocks = int64(fi.Size / 512)
@@ -274,6 +272,17 @@ func (s *fileSystem) Open(path string, winflag int) (errc int, fh uint64) {
 }
 
 func (s *fileSystem) Getattr(path string, stat *fuse.Stat_t, fh uint64) (errc int) {
+	if fh != 0 {
+		// fstat: the path may already be gone after unlink, so ask the server
+		// by descriptor and skip the path-keyed caches.
+		fi, code := s.session.CmdGetAttrByFD(uint32(fh))
+		if code != wsfsprotocol.ErrorOK {
+			return errnoFromCode(code)
+		}
+		statFromFileInfo(stat, &fi)
+		return fuseOK
+	}
+
 	if ppath := pathpkg.Dir(path); ppath != path {
 		dirKey := dirCacheKey(ppath)
 		name := pathpkg.Base(path)

@@ -8,7 +8,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func setPathTimes(path string, atime, mtime wsfsprotocol.Timespec) error {
+func setPathTimes(path string, atime, mtime wsfsprotocol.Timespec, followSymlink bool) error {
 	at, err := unixTimespecs(atime)
 	if err != nil {
 		return err
@@ -17,7 +17,11 @@ func setPathTimes(path string, atime, mtime wsfsprotocol.Timespec) error {
 	if err != nil {
 		return err
 	}
-	return unix.UtimesNanoAt(unix.AT_FDCWD, path, []unix.Timespec{at[0], mt[0]}, 0)
+	flags := 0
+	if !followSymlink {
+		flags = unix.AT_SYMLINK_NOFOLLOW
+	}
+	return unix.UtimesNanoAt(unix.AT_FDCWD, path, []unix.Timespec{at[0], mt[0]}, flags)
 }
 
 func setFDTimes(fd int, atime, mtime wsfsprotocol.Timespec) error {

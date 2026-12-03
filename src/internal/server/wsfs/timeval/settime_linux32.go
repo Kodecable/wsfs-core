@@ -17,8 +17,12 @@ type kernelTimespec64 struct {
 	Nsec int64
 }
 
-func setPathTimes(path string, atime, mtime wsfsprotocol.Timespec) error {
-	return utimensatTime64(unix.AT_FDCWD, path, atime, mtime, 0)
+func setPathTimes(path string, atime, mtime wsfsprotocol.Timespec, followSymlink bool) error {
+	flags := 0
+	if !followSymlink {
+		flags = unix.AT_SYMLINK_NOFOLLOW
+	}
+	return utimensatTime64(unix.AT_FDCWD, path, atime, mtime, flags)
 }
 
 func setFDTimes(fd int, atime, mtime wsfsprotocol.Timespec) error {

@@ -66,8 +66,8 @@ func TestAttrFromFileInfoWithoutOptionalTimes(t *testing.T) {
 	if attr.Atime != 42 || attr.Ctime != 42 {
 		t.Fatalf("atime/ctime = %d/%d, want the mtime fallback 42/42", attr.Atime, attr.Ctime)
 	}
-	if attr.Nlink != 1 {
-		t.Fatalf("nlink = %d, want the fallback 1", attr.Nlink)
+	if attr.Nlink != 0 {
+		t.Fatalf("nlink = %d, want the reported 0", attr.Nlink)
 	}
 	if attr.Ino == 0 {
 		t.Fatal("ino fell back to zero without a server identity")

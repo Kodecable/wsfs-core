@@ -358,8 +358,14 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 		return
 	}
 	apath := s.storage.Path + req.Path
+	nofollow := req.Flag&wsfsprotocol.SETATTR_NOFOLLOW != 0
 
 	if req.Flag&wsfsprotocol.SETATTR_SIZE != 0 {
+		if nofollow {
+			// truncate(2) follows a symbolic link; it cannot resize the link.
+			s.writeRspError(clientMark, wsfsprotocol.ErrorNotSupport, "cannot truncate a symbolic link")
+			return
+		}
 		err := syscall.Truncate(apath, int64(req.FI.Size))
 		if err != nil {
 			s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
@@ -374,12 +380,17 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 		if req.Flag&wsfsprotocol.SETATTR_MTIME != 0 {
 			mtime = &req.FI.MTime
 		}
-		if err := timeval.SetPathTimes(apath, atime, mtime); err != nil {
+		if err := timeval.SetPathTimes(apath, atime, mtime, !nofollow); err != nil {
 			s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 			return
 		}
 	}
 	if req.Flag&wsfsprotocol.SETATTR_MODE != 0 {
+		if nofollow {
+			// Linux has no lchmod; a symlink has no meaningful mode anyway.
+			s.writeRspError(clientMark, wsfsprotocol.ErrorNotSupport, "changing the mode of a symbolic link is not supported")
+			return
+		}
 		err := syscall.Chmod(apath, syscallMode(fs.FileMode(req.FI.Mode)))
 		if err != nil {
 			s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
@@ -395,13 +406,41 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 		if req.FI.Flags&wsfsprotocol.OWNER_NG != 0 {
 			gid = s.fsIds.Gid
 		}
-		err := syscall.Chown(apath, int(uid), int(gid))
+		var err error
+		if nofollow {
+			err = syscall.Lchown(apath, int(uid), int(gid))
+		} else {
+			err = syscall.Chown(apath, int(uid), int(gid))
+		}
 		if err != nil {
 			s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 			return
 		}
 	}
 	s.writeRspOK(clientMark)
+}
+
+func (s *session) cmdGetAttrByFD(clientMark uint8, req wsfsprotocol.CmdGetAttrByFDStruct) {
+	rsfd, ok := s.fds.Load(req.FD)
+	if !ok {
+		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
+		return
+	}
+
+	fi, times, err := timeval.StatFD(int(rsfd.(sfd_t)))
+	if err != nil {
+		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
+		return
+	}
+	// An open descriptor cannot name a symbolic link: the protocol has no
+	// O_PATH, so there is no outside-pointing link to flatten here, unlike
+	// cmdGetAttr.
+	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
+		err = wsfsprotocol.RspGetAttrByFD{
+			FI: makeWSFSFileInfo(fi, times, s.convOwner(fi)),
+		}.WriteAsWSMsg(s.writer, &s.writeBuf)
+		s.writeDone(err)
+	}
 }
 
 func (s *session) cmdSync(clientMark uint8, req wsfsprotocol.CmdSyncStruct) {

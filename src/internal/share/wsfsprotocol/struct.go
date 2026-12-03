@@ -227,6 +227,10 @@ type CmdAdvanceReliableCursorStruct struct {
 	Target uint32
 }
 
+type CmdGetAttrByFDStruct struct {
+	FD uint32
+}
+
 type RspError struct {
 	Desc string
 }
@@ -330,3 +334,7 @@ type RspListXAttr struct {
 }
 
 type RspRemoveXAttr struct{}
+
+type RspGetAttrByFD struct {
+	FI FileInfo
+}

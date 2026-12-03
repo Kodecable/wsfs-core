@@ -168,10 +168,8 @@ func attrFromFileInfo(path string, attr *fuse.Attr, fi *wsfsprotocol.FileInfo, f
 	attr.Ctimensec = uint32(ctime.Nanoseconds)
 	attr.Mtimensec = uint32(fi.MTime.Nanoseconds)
 	attr.Mode = wsfsFileModeToFuseMode(fi.Mode)
+	// A zero link count is meaningful: the file is open but no longer linked.
 	attr.Nlink = fi.NLink
-	if attr.Nlink == 0 {
-		attr.Nlink = 1
-	}
 	attr.Blksize = fsBlockSize
 
 	attr.Blocks = uint64(fi.Size / 512)
@@ -490,8 +488,25 @@ func (n *fsNode) Readdir(_ context.Context) (fusefs.DirStream, syscall.Errno) {
 
 var _ = (fusefs.NodeGetattrer)((*fsNode)(nil))
 
-func (n *fsNode) Getattr(_ context.Context, _ fusefs.FileHandle, out *fuse.AttrOut) syscall.Errno {
+func (n *fsNode) Getattr(_ context.Context, f fusefs.FileHandle, out *fuse.AttrOut) syscall.Errno {
 	p := n.path()
+
+	if f != nil {
+		// fstat: the path may already be gone after unlink, so ask the server
+		// by descriptor. The path-oriented attribute cache must not be used
+		// here; it can hold a link count from before the unlink. Handles this
+		// client does not own (go-fuse's directory stream handle) fall back to
+		// the path below.
+		if fd, ok := f.(uint32); ok {
+			fi, code := n.fsdata.session.CmdGetAttrByFD(fd)
+			if code != wsfsprotocol.ErrorOK {
+				logCommandFailure("getattr", code)
+				return errnoFromCode(code)
+			}
+			attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
+			return fusefs.OK
+		}
+	}
 
 	gen := n.attrGen.Load()
 	fi, ok := getAttrCache(&n.attrCache, gen)
@@ -643,6 +658,13 @@ func (n *fsNode) Setattr(ctx context.Context, f fusefs.FileHandle, in *fuse.SetA
 	var flag uint8
 	var fi wsfsprotocol.FileInfo
 	var orig fuse.AttrOut
+
+	if n.Mode()&syscall.S_IFMT == syscall.S_IFLNK {
+		// The kernel only sends SETATTR for a symbolic link inode when the
+		// caller asked not to follow it (lchown, utimensat with
+		// AT_SYMLINK_NOFOLLOW).
+		flag |= wsfsprotocol.SETATTR_NOFOLLOW
+	}
 
 	err := n.Getattr(ctx, f, &orig)
 	if err != fusefs.OK {

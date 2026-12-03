@@ -1,7 +1,7 @@
 # WSFS Protocol Specification
 
 **Status:** draft. Not yet final.
-**Wire version:** `WSFS/draft.9`
+**Wire version:** `WSFS/draft.10`
 
 This document specifies the WebSocket Filesystem (WSFS) protocol: a path-based
 remote file access protocol carried over WebSocket, intended for lightweight
@@ -22,7 +22,7 @@ Mount clients translate WSFS calls into their native interface, and vice versa.
 
 - The connection is a WebSocket connection (RFC 6455). Only binary messages
   are used.
-- The client must request the `WSFS/draft.9` subprotocol in
+- The client must request the `WSFS/draft.10` subprotocol in
   `Sec-WebSocket-Protocol`; the server must select it. The subprotocol is the
   only version negotiation. Versions are not compatible: a peer that does not
   see its own version must refuse the connection.
@@ -314,7 +314,8 @@ with timestamp validity above them. Reserved bits must be `0`.
 `RENAME_WHITEOUT` 0x4.
 
 `SetAttrFlag` (`u8`, bit mask): `SETATTR_SIZE` 0x1, `SETATTR_MTIME` 0x2,
-`SETATTR_MODE` 0x4, `SETATTR_OWNER` 0x8, `SETATTR_ATIME` 0x10.
+`SETATTR_MODE` 0x4, `SETATTR_OWNER` 0x8, `SETATTR_ATIME` 0x10,
+`SETATTR_NOFOLLOW` 0x20.
 
 `XAttrFlag` (`u32`): `SETXATTR_NORMAL` 0, `SETXATTR_APPEND` 1,
 `SETXATTR_CREATE` 2, `SETXATTR_REPLACE` 3, `XATTR_NOFOLLOW` 0x80000000.
@@ -445,6 +446,12 @@ Request: `Path path`, `SetAttrFlag flag`, `FileInfo fi`
 Only the `FileInfo` fields selected by `flag` are meaningful: `Size`,
 `Mode`, `MTime`, `ATime` and the owner relation. A timestamp that is not
 selected is left unchanged.
+
+With `SETATTR_NOFOLLOW` the change applies to the symbolic link itself instead
+of its target. The client sets it when the kernel hands it a link inode, which
+only happens for `lchown` and `utimensat` with `AT_SYMLINK_NOFOLLOW`. The
+combination with `SETATTR_SIZE` or `SETATTR_MODE` is rejected where the
+platform cannot change a link's size or mode.
 Response: empty
 
 ### CmdSync (11)
@@ -585,6 +592,16 @@ Response: `bytes entries`, zero or more complete entries (section 5.2.1)
 Request: `u32 target`
 Response: empty
 
+### CmdGetAttrByFD (36)
+
+Request: `u32 fd`
+Response: `FileInfo fi`
+
+Returns the metadata of an open file descriptor. Unlike `CmdGetAttr` it does
+not resolve a path, so it keeps working after the last directory entry of the
+file was removed. A descriptor never names a symbolic link, because the
+protocol has no way to open one, so there is no link to flatten.
+
 ## 11. Write streams
 
 Large writes are sent as a stream of messages that share one `clientMark`.
@@ -689,3 +706,13 @@ features and no backward compatibility between drafts.
 - `CmdRename` and `CmdSetXAttr` deliver their results through the reliable
   response channel.
 - The subprotocol string changed from `WSFS/draft.8` to `WSFS/draft.9`.
+
+## Appendix: changes in draft.10
+
+- New command `CmdGetAttrByFD` (36): metadata of an open file descriptor,
+  which also works after the last directory entry was removed.
+- `CmdSetAttr` gains `SETATTR_NOFOLLOW` (0x20): apply the change to the
+  symbolic link itself instead of its target. `SETATTR_SIZE` and
+  `SETATTR_MODE` combined with it are rejected where the platform cannot
+  change a link's size or mode.
+- The subprotocol string changed from `WSFS/draft.9` to `WSFS/draft.10`.

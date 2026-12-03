@@ -8,7 +8,7 @@ const (
 	MaxResponseLength        int = MaxMsgSize
 	WebsocketReadBufferSize      = 64 * 1024
 	WebsocketWriteBufferSize     = 32 * 1024
-	WSSubprotocol                = "WSFS/draft.9"
+	WSSubprotocol                = "WSFS/draft.10"
 )
 
 const MaxErrorDescLength int = MaxResponseLength - 4 // header(2) + string length prefix(2)
@@ -50,6 +50,7 @@ const (
 
 	CmdGetReliableResponse   uint8 = 34
 	CmdAdvanceReliableCursor uint8 = 35
+	CmdGetAttrByFD           uint8 = 36
 )
 
 const (
@@ -160,11 +161,12 @@ const (
 )
 
 const (
-	SETATTR_SIZE  uint8 = 0b0001
-	SETATTR_MTIME uint8 = 0b0010
-	SETATTR_MODE  uint8 = 0b0100
-	SETATTR_OWNER uint8 = 0b1000
-	SETATTR_ATIME uint8 = 0b10000
+	SETATTR_SIZE     uint8 = 0b0001
+	SETATTR_MTIME    uint8 = 0b0010
+	SETATTR_MODE     uint8 = 0b0100
+	SETATTR_OWNER    uint8 = 0b1000
+	SETATTR_ATIME    uint8 = 0b10000
+	SETATTR_NOFOLLOW uint8 = 0b100000
 )
 
 const (

@@ -35,7 +35,7 @@ func TestSetPathTimesIndependently(t *testing.T) {
 	}
 
 	atime := wsfsprotocol.Timespec{Seconds: base.Unix() + 100}
-	if err := SetPathTimes(path, &atime, nil); err != nil {
+	if err := SetPathTimes(path, &atime, nil, true); err != nil {
 		t.Fatal(err)
 	}
 	got := timesOf(t, path)
@@ -47,7 +47,7 @@ func TestSetPathTimesIndependently(t *testing.T) {
 	}
 
 	mtime := wsfsprotocol.Timespec{Seconds: base.Unix() + 200}
-	if err := SetPathTimes(path, nil, &mtime); err != nil {
+	if err := SetPathTimes(path, nil, &mtime, true); err != nil {
 		t.Fatal(err)
 	}
 	got = timesOf(t, path)

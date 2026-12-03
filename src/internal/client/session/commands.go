@@ -682,6 +682,46 @@ func (s *Session) CmdGetAttr(fpath string) (fi wsfsprotocol.FileInfo, code uint8
 	return rsp.FI, code
 }
 
+func (s *Session) CmdGetAttrByFD(fd uint32) (fi wsfsprotocol.FileInfo, code uint8) {
+	clientMark, ok := s.newClientMark()
+	if !ok {
+		return fi, wsfsprotocol.ErrorIO
+	}
+
+	if !s.beginUserRequest(clientMark, wsfsprotocol.CmdGetAttrByFD) {
+		s.releaseClientMark(clientMark)
+		return
+	}
+	err := wsfsprotocol.CmdGetAttrByFDStruct{FD: fd}.WriteAsWSMsg(s.writer, &s.writeBuf)
+	s.writeDone(err)
+	if err != nil {
+		s.releaseClientMark(clientMark)
+		return
+	}
+
+	rspBuf, waitErr := s.waitResponse(clientMark)
+	if waitErr != nil {
+		s.releaseClientMark(clientMark)
+		return wsfsprotocol.FileInfo{}, wsfsprotocol.ErrorIO
+	}
+	s.releaseClientMark(clientMark)
+	code = rspBuf.Bytes[1]
+
+	if code != wsfsprotocol.ErrorOK {
+		bufPool.Put(rspBuf)
+		return
+	}
+
+	var rsp wsfsprotocol.RspGetAttrByFD
+	err = wsfsprotocol.ReadRspGetAttrByFDFromReader(&rsp, bytes.NewReader(rspBuf.Bytes[2:rspBuf.Written()]))
+	bufPool.Put(rspBuf)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to decode CmdGetAttrByFD response")
+		return fi, wsfsprotocol.ErrorIO
+	}
+	return rsp.FI, code
+}
+
 func (s *Session) CmdSetAttr(fpath string, flag uint8, fi wsfsprotocol.FileInfo) (code uint8) {
 	clientMark, ok := s.newClientMark()
 	if !ok {
