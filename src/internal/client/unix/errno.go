@@ -21,6 +21,7 @@ var errorCodeMap = map[uint8]syscall.Errno{
 	wsfsprotocol.ErrorNotExists:          syscall.ENOENT,
 	wsfsprotocol.ErrorLoop:               syscall.ELOOP,
 	wsfsprotocol.ErrorNoSpace:            syscall.ENOSPC,
+	wsfsprotocol.ErrorFileTooBig:         syscall.EFBIG,
 	wsfsprotocol.ErrorNotEmpty:           syscall.ENOTEMPTY,
 	wsfsprotocol.ErrorType:               syscall.ENOTDIR,
 	wsfsprotocol.ErrorIO:                 syscall.EIO,

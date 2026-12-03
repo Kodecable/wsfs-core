@@ -8,7 +8,7 @@ const (
 	MaxResponseLength        int = MaxMsgSize
 	WebsocketReadBufferSize      = 64 * 1024
 	WebsocketWriteBufferSize     = 32 * 1024
-	WSSubprotocol                = "WSFS/draft.10"
+	WSSubprotocol                = "WSFS/draft.11"
 )
 
 const MaxErrorDescLength int = MaxResponseLength - 4 // header(2) + string length prefix(2)
@@ -78,6 +78,7 @@ const (
 	ErrorLockConflict       uint8 = 21
 	ErrorAccepted           uint8 = 22
 	ErrorNotifyPush         uint8 = 23
+	ErrorFileTooBig         uint8 = 24
 )
 
 const (

@@ -76,6 +76,7 @@ var errorCodeMap map[syscall.Errno]uint8 = map[syscall.Errno]uint8{
 	syscall.ELOOP:        wsfsprotocol.ErrorLoop,
 	syscall.EDQUOT:       wsfsprotocol.ErrorNoSpace,
 	syscall.ENOSPC:       wsfsprotocol.ErrorNoSpace,
+	syscall.EFBIG:        wsfsprotocol.ErrorFileTooBig,
 	syscall.ENOTEMPTY:    wsfsprotocol.ErrorNotEmpty,
 	syscall.ENOTDIR:      wsfsprotocol.ErrorType,
 	syscall.EIO:          wsfsprotocol.ErrorIO,

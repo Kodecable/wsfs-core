@@ -21,6 +21,7 @@ var errorCodeMap = map[uint8]int{
 	wsfsprotocol.ErrorNotExists:          -fuse.ENOENT,
 	wsfsprotocol.ErrorLoop:               -fuse.ELOOP,
 	wsfsprotocol.ErrorNoSpace:            -fuse.ENOSPC,
+	wsfsprotocol.ErrorFileTooBig:         -fuse.EFBIG,
 	wsfsprotocol.ErrorNotEmpty:           -fuse.ENOTEMPTY,
 	wsfsprotocol.ErrorType:               -fuse.ENOTDIR,
 	wsfsprotocol.ErrorIO:                 -fuse.EIO,

@@ -1,7 +1,7 @@
 # WSFS Protocol Specification
 
 **Status:** draft. Not yet final.
-**Wire version:** `WSFS/draft.10`
+**Wire version:** `WSFS/draft.11`
 
 This document specifies the WebSocket Filesystem (WSFS) protocol: a path-based
 remote file access protocol carried over WebSocket, intended for lightweight
@@ -22,7 +22,7 @@ Mount clients translate WSFS calls into their native interface, and vice versa.
 
 - The connection is a WebSocket connection (RFC 6455). Only binary messages
   are used.
-- The client must request the `WSFS/draft.10` subprotocol in
+- The client must request the `WSFS/draft.11` subprotocol in
   `Sec-WebSocket-Protocol`; the server must select it. The subprotocol is the
   only version negotiation. Versions are not compatible: a peer that does not
   see its own version must refuse the connection.
@@ -382,6 +382,7 @@ The response code is one of:
 | `ErrorLockConflict` | 21 | `EAGAIN` from a lock held by another owner |
 | `ErrorAccepted` | 22 | the command was received; the final response follows in a later entry |
 | `ErrorNotifyPush` | 23 | server push on a channel (section 5.2.4); never a command response |
+| `ErrorFileTooBig` | 24 | `EFBIG` |
 
 `ErrorAccepted` is not final, like `ErrorPartialResponse`, but means "accepted,
 not executed yet". Cursor violations use `ErrorInvalid`; no new code is added
@@ -716,3 +717,9 @@ features and no backward compatibility between drafts.
   `SETATTR_MODE` combined with it are rejected where the platform cannot
   change a link's size or mode.
 - The subprotocol string changed from `WSFS/draft.9` to `WSFS/draft.10`.
+
+## Appendix: changes in draft.11
+
+- New code `ErrorFileTooBig` (24) for `EFBIG`: an operation that exceeds the
+  maximum file size no longer collapses into `ErrorUnknown` (`EIO`).
+- The subprotocol string changed from `WSFS/draft.10` to `WSFS/draft.11`.
