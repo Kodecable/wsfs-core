@@ -35,6 +35,7 @@ type MountOption struct {
 	FsIds              util.FsIds
 	AllowedXAttrPrefix []string
 	DisableXAttrAppend bool
+	AllowOtherOwner    bool
 	// NoCache disables the kernel data cache for file IO. Metadata caching
 	// is disabled separately by a zero struct timeout.
 	NoCache bool

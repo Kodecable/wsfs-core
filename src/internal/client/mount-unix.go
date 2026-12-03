@@ -25,7 +25,8 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 		mountpoint,
 		opt.AttrTimeout,
 		opt.NegativeTimeout,
-		opt.NoCache)
+		opt.NoCache,
+		opt.AllowOtherOwner)
 	root := fsroot.NewNode()
 
 	opts := &fs.Options{

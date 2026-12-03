@@ -288,6 +288,8 @@ WSFS and this implementation neither transmit nor map user or group ids; they on
 
 The conversion and recognition rules are documented with the server and client. See the Symlinks section for the security considerations.
 
+A chown is sent as that relation. By default a chown that changes the user or the group to an id other than the session's own is silently replaced with the session's id for the fields it changes: this keeps an extraction that restores a foreign owner (for example `nobody:nogroup`) from leaving files the session cannot access or change. `--allow-other-owner` passes such requests through instead.
+
 ### Request Scheduling and Splitting
 
 For read, write, and `copy_file_range` operations, the client does not necessarily send exactly one WSFS request for each kernel operation. The server does not necessarily translate each WSFS request into exactly one syscall either; it may split or combine work as needed. The server does not guarantee the order in which concurrent syscalls start or complete, but it sends a response only after the syscall or syscalls associated with that response have completed. Other operations, such as `open` and `renameat`, preserve their operation-specific atomicity and request semantics.

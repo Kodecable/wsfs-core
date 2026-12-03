@@ -652,6 +652,30 @@ func (n *fsNode) CopyFileRange(_ context.Context, fhIn fusefs.FileHandle, offIn 
 	return uint32(copyed), errnoFromCode(code)
 }
 
+func ownerFlags(setUID bool, uid uint32, setGID bool, gid uint32,
+	origUid, origGid uint32, fsIds util.FsIds, allowOtherOwner bool,
+) wsfsprotocol.FileInfoFlags {
+	var flags wsfsprotocol.FileInfoFlags
+
+	if setUID {
+		if uid == fsIds.Uid || !allowOtherOwner {
+			flags |= wsfsprotocol.OWNER_UN
+		}
+	} else if origUid == fsIds.Uid {
+		flags |= wsfsprotocol.OWNER_UN
+	}
+
+	if setGID {
+		if gid == fsIds.Gid || !allowOtherOwner {
+			flags |= wsfsprotocol.OWNER_NG
+		}
+	} else if origGid == fsIds.Gid {
+		flags |= wsfsprotocol.OWNER_NG
+	}
+
+	return flags
+}
+
 var _ = (fusefs.NodeSetattrer)((*fsNode)(nil))
 
 func (n *fsNode) Setattr(ctx context.Context, f fusefs.FileHandle, in *fuse.SetAttrIn, out *fuse.AttrOut) syscall.Errno {
@@ -677,20 +701,10 @@ func (n *fsNode) Setattr(ctx context.Context, f fusefs.FileHandle, in *fuse.SetA
 	}
 
 	flag |= wsfsprotocol.SETATTR_OWNER
-	if uid, ok := in.GetUID(); ok {
-		if uid == n.fsdata.fsIds.Uid {
-			fi.Flags |= wsfsprotocol.OWNER_UN
-		}
-	} else if orig.Uid == n.fsdata.fsIds.Uid {
-		fi.Flags |= wsfsprotocol.OWNER_UN
-	}
-	if gid, ok := in.GetGID(); ok {
-		if gid == n.fsdata.fsIds.Gid {
-			fi.Flags |= wsfsprotocol.OWNER_NG
-		}
-	} else if orig.Gid == n.fsdata.fsIds.Gid {
-		fi.Flags |= wsfsprotocol.OWNER_NG
-	}
+	uid, setUID := in.GetUID()
+	gid, setGID := in.GetGID()
+	fi.Flags |= ownerFlags(setUID, uid, setGID, gid,
+		orig.Uid, orig.Gid, n.fsdata.fsIds, n.fsdata.allowOtherOwner)
 
 	if atime, ok := in.GetATime(); ok {
 		flag |= wsfsprotocol.SETATTR_ATIME

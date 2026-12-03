@@ -36,6 +36,7 @@ var (
 	gid                uint32
 	otherUid           uint32
 	otherGid           uint32
+	allowOtherOwner    bool
 	logLevel           zerolog.Level = zerolog.InfoLevel
 	certHash           string
 	passwordSource     string
@@ -131,6 +132,7 @@ var MountCmd = &cobra.Command{
 			FsIds:              fsIds,
 			AllowedXAttrPrefix: xattrPrefixes,
 			DisableXAttrAppend: disableXAttrAppend,
+			AllowOtherOwner:    allowOtherOwner,
 			NoCache:            noCache,
 		}
 		if logLevel == zerolog.TraceLevel {
@@ -171,6 +173,7 @@ func init() {
 	}
 
 	cmdflags.AddFsIDFlags(MountCmd.Flags(), &uid, &gid, &otherUid, &otherGid)
+	MountCmd.Flags().BoolVar(&allowOtherOwner, "allow-other-owner", false, "Allow chown to a user or group other than the session's own; when disabled, the fields a chown changes keep the session's id (Unix only)")
 	MountCmd.Flags().StringVar(&volumeLabel, "volume-label", "WSFS Storage", "Volume label (Windows only)")
 	MountCmd.Flags().BoolVar(&directMount, "direct-mount", false, "Use mount syscall instead fusemount, root needed (Unix only)")
 	MountCmd.Flags().Int16Var(&structTimeout, "struct-timeout", 60, "Fuse struct cache timeout in seconds, improves performance and inconsistency")

@@ -76,3 +76,37 @@ func TestAttrFromFileInfoWithoutOptionalTimes(t *testing.T) {
 		t.Fatalf("generation = %d, want the default 1", id.Gen)
 	}
 }
+
+func TestOwnerFlags(t *testing.T) {
+	ids := util.FsIds{Uid: 1, Gid: 2, OtherUid: 3, OtherGid: 4}
+
+	cases := []struct {
+		name    string
+		setUID  bool
+		uid     uint32
+		setGID  bool
+		gid     uint32
+		origUid uint32
+		origGid uint32
+		allow   bool
+		want    wsfsprotocol.FileInfoFlags
+	}{
+		{"no owner change keeps the relation", false, 0, false, 0, 1, 2, false, wsfsprotocol.OWNER_UG},
+		{"own ids stay", true, 1, true, 2, 3, 4, false, wsfsprotocol.OWNER_UG},
+		{"foreign user denied keeps the session user", true, 3, false, 0, 3, 4, false, wsfsprotocol.OWNER_UN},
+		{"foreign user allowed becomes other", true, 3, false, 0, 3, 4, true, wsfsprotocol.OWNER_NN},
+		{"foreign group denied keeps the session group", false, 0, true, 4, 3, 4, false, wsfsprotocol.OWNER_NG},
+		{"foreign group allowed becomes other", false, 0, true, 4, 3, 4, true, wsfsprotocol.OWNER_NN},
+		{"denied chown keeps the untouched group", true, 3, false, 0, 3, 2, false, wsfsprotocol.OWNER_UG},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := ownerFlags(tc.setUID, tc.uid, tc.setGID, tc.gid,
+				tc.origUid, tc.origGid, ids, tc.allow)
+			if got != tc.want {
+				t.Fatalf("flags = %d, want %d", got, tc.want)
+			}
+		})
+	}
+}
