@@ -178,7 +178,7 @@ jobs:
 
   blackbox-linux-workloads:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
 
@@ -192,7 +192,7 @@ jobs:
       - name: Install FUSE and workload tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y fuse3 sqlite3 gcc make
+          sudo apt-get install -y fuse3 sqlite3 gcc make autoconf automake
           test -c /dev/fuse
 
       - name: Prepare Lua resources
@@ -215,6 +215,18 @@ jobs:
           mkdir -p ../build
           go build -o ../build/wsfs-linux-amd64 .
 
+      - name: Build pjdfstest
+        run: |
+          dir="${RUNNER_TEMP}/pjdfstest"
+          git clone -q https://github.com/pjd/pjdfstest "${dir}"
+          git -C "${dir}" checkout -q 85a8aea9e685999ef0540392fd80535f873d7ff7
+          cd "${dir}"
+          autoreconf -ifs
+          ./configure
+          make
+          test -x "${dir}/pjdfstest"
+          test -d "${dir}/tests"
+
       - name: Run workloads
         working-directory: tests/mount-blackbox
         env:
@@ -224,7 +236,9 @@ jobs:
             --workload sqlite_contend \
             --workload lua_build_test \
             --workload git_repo \
+            --workload pjdfstest \
             --workload-resource-lua-src "${RUNNER_TEMP}/lua-res" \
+            --workload-resource-pjdfstest "${RUNNER_TEMP}/pjdfstest" \
             --workload-sqlite-duration 30s
 
       - name: Upload failure artifacts
