@@ -64,6 +64,38 @@ jobs:
             GOOS="${target}" go build ./...
           done
 
+  unit-windows:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: src/go.mod
+          cache-dependency-path: src/go.sum
+
+      # The race detector requires cgo, and cgo on Windows needs a C compiler.
+      - name: Install MinGW for cgo and the race detector
+        shell: pwsh
+        run: |
+          choco install mingw -y --no-progress
+          if ($LASTEXITCODE -ne 0) { throw "MinGW installation failed" }
+          gcc --version
+          if ($LASTEXITCODE -ne 0) { throw "gcc is not available after installing MinGW" }
+
+      # The mount client packages are excluded: the Windows client builds
+      # against the WinFsp headers, which this job does not install. The path
+      # validators and the protocol layer are the platform-sensitive units.
+      - name: Test with the race detector
+        working-directory: src
+        shell: pwsh
+        env:
+          CGO_ENABLED: "1"
+        run: |
+          go test -race ./internal/util/... ./internal/share/... ./internal/client/session/...
+          if ($LASTEXITCODE -ne 0) { throw "unit tests failed" }
+
   blackbox-linux:
     runs-on: ubuntu-latest
     timeout-minutes: 20
