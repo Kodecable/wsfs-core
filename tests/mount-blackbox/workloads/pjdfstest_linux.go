@@ -49,6 +49,11 @@ var pjdfstestExpectedFailureDirs = map[string]string{
 // host rejects the combined path with ENAMETOOLONG.
 const pjdfstestPathMaxReason = "path reaches the host PATH_MAX once the server prepends its storage prefix"
 
+// pjdfstestMknodCascadeReason is the cause shared by files outside the mknod,
+// mkfifo and link directories that still exercise those unsupported calls as
+// part of a broader test.
+const pjdfstestMknodCascadeReason = "file exercises mknod/mkfifo/bind/link, which wsfs does not support"
+
 // pjdfstestExpectedFailureFiles lists the single files whose failures have a
 // known cause that is not tied to a whole directory.
 var pjdfstestExpectedFailureFiles = map[string]string{
@@ -58,8 +63,28 @@ var pjdfstestExpectedFailureFiles = map[string]string{
 	"open/03.t":      pjdfstestPathMaxReason,
 	"rename/02.t":    pjdfstestPathMaxReason,
 	"rmdir/03.t":     pjdfstestPathMaxReason,
+	"symlink/03.t":   pjdfstestPathMaxReason,
 	"truncate/03.t":  pjdfstestPathMaxReason,
 	"unlink/03.t":    pjdfstestPathMaxReason,
+
+	// Files that exercise mknod/mkfifo/bind or hard links as part of a
+	// broader test.
+	"chmod/01.t":     pjdfstestMknodCascadeReason,
+	"mkdir/01.t":     pjdfstestMknodCascadeReason,
+	"mkdir/10.t":     pjdfstestMknodCascadeReason,
+	"open/01.t":      pjdfstestMknodCascadeReason,
+	"open/17.t":      pjdfstestMknodCascadeReason,
+	"open/22.t":      pjdfstestMknodCascadeReason,
+	"open/24.t":      pjdfstestMknodCascadeReason,
+	"rename/12.t":    pjdfstestMknodCascadeReason,
+	"rename/13.t":    pjdfstestMknodCascadeReason,
+	"rename/14.t":    pjdfstestMknodCascadeReason,
+	"rename/20.t":    pjdfstestMknodCascadeReason,
+	"rename/23.t":    pjdfstestMknodCascadeReason,
+	"rmdir/01.t":     pjdfstestMknodCascadeReason,
+	"rmdir/06.t":     pjdfstestMknodCascadeReason,
+	"symlink/08.t":   pjdfstestMknodCascadeReason,
+	"utimensat/00.t": pjdfstestMknodCascadeReason,
 }
 
 // pjdfstestFreeBSDDirs are the directories whose files exit immediately on a
@@ -104,27 +129,23 @@ func (pjdfstestWorkload) Run(ctx context.Context, env *harness.WorkloadEnv) erro
 	}
 	testsDir := filepath.Join(root, "tests")
 
-	backendFS, err := filesystemOf(env.BackendDir)
+	magic, err := backingFilesystemMagic(env.BackendDir)
 	if err != nil {
 		return fmt.Errorf("detect backing store filesystem: %w", err)
 	}
-	mountFS, err := filesystemOf(env.Mounts[0].Dir)
-	if err != nil {
-		mountFS = "unknown"
-	}
-	env.Note("backing store: %s (%s)", backendFS, env.BackendDir)
-	env.Note("mount: %s at statfs; pjdfstest resolves it to FUSE.WSFS from the mount subtype", mountFS)
-	if backendFS != "ext4" {
+	env.Note("backing store: %s (filesystem magic 0x%x)", env.BackendDir, magic)
+	env.Note("mount: FUSE.WSFS; pjdfstest reads that from the mount subtype, not from the backing store")
+	if magic != ext4SuperMagic {
 		if !env.PjdfstestAllowNonExt4 {
 			return fmt.Errorf(
-				"pjdfstest requires an ext4 backing store, found %s at %s; "+
-					"pjdfstest sees the mount as FUSE.WSFS (statfs: %s), "+
+				"pjdfstest requires an ext4 backing store, found filesystem magic 0x%x at %s; "+
+					"pjdfstest sees the mount as FUSE.WSFS, "+
 					"so its filesystem-specific branches cannot see the backing store; "+
 					"rerun with --workload-pjdfstest-allow-non-ext4 to run anyway",
-				backendFS, env.BackendDir, mountFS)
+				magic, env.BackendDir)
 		}
-		env.Note("WARNING: running on %s because --workload-pjdfstest-allow-non-ext4 was given; "+
-			"results are not adjusted for the filesystem", backendFS)
+		env.Note("WARNING: running on a non-ext4 backing store because --workload-pjdfstest-allow-non-ext4 was given; " +
+			"results are not adjusted for the filesystem")
 	}
 
 	selected, skippedRoot, skippedOS, err := selectPjdfstestFiles(testsDir)
@@ -137,7 +158,7 @@ func (pjdfstestWorkload) Run(ctx context.Context, env *harness.WorkloadEnv) erro
 	total := len(selected) + skippedRoot + skippedOS
 	env.Note("test files: %d selected of %d in %s", len(selected), total, testsDir)
 	env.Note("skipped: %d need root (chown/-u/-g), %d are FreeBSD-only", skippedRoot, skippedOS)
-	env.Note("known wsfs gaps treated as expected failures: mknod, mkfifo, link, PATH_MAX paths")
+	env.Note("known wsfs gaps treated as expected failures: mknod, mkfifo, link (and files exercising them), PATH_MAX paths")
 
 	workDir := filepath.Join(env.Mounts[0].Dir, pjdfstestMountSubdir)
 	if err := os.RemoveAll(workDir); err != nil {
@@ -342,34 +363,15 @@ func limitStrings(values []string, limit int) []string {
 	return values[:limit]
 }
 
-// filesystemOf names the filesystem mounted at path.
-func filesystemOf(path string) (string, error) {
+// ext4SuperMagic is the statfs magic shared by ext2, ext3 and ext4.
+const ext4SuperMagic uint32 = 0xef53
+
+// backingFilesystemMagic returns the statfs magic of the filesystem that holds
+// path. The workload only distinguishes ext4 from everything else.
+func backingFilesystemMagic(path string) (uint32, error) {
 	var st unix.Statfs_t
 	if err := unix.Statfs(path, &st); err != nil {
-		return "", err
+		return 0, err
 	}
-	return filesystemName(uint32(st.Type)), nil
-}
-
-func filesystemName(magic uint32) string {
-	switch magic {
-	case 0xef53: // ext2/ext3/ext4 share this magic
-		return "ext4"
-	case 0x9123683e:
-		return "btrfs"
-	case 0x01021994:
-		return "tmpfs"
-	case 0x65735546:
-		return "fuse"
-	case 0x58465342:
-		return "xfs"
-	case 0x2fc12fc1:
-		return "zfs"
-	case 0x794c7630:
-		return "overlayfs"
-	case 0x6969:
-		return "nfs"
-	default:
-		return fmt.Sprintf("unknown(0x%x)", magic)
-	}
+	return uint32(st.Type), nil
 }
