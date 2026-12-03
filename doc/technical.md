@@ -99,6 +99,7 @@ WSFS-Core does not harden its sandbox with chroot, jails or namespaces: it runs 
 - A symlink that resolves outside its storage is an intentional administrator setup and is usable like any other path, including through WebDAV and the WebUI; reads and writes through it follow the server's permissions.
 - A symlink created through WSFS cannot name a host path. Its target is either absolute, which is interpreted relative to the storage root, or relative, which is resolved against the directory that holds the link. Neither form may contain `.` or `..` components, so a created symlink can never leave the storage; leaving it requires an outside-pointing symlink the administrator already created. A relative target is stored as written, so moving the link keeps the target relative to the link's new directory.
 - An outside-pointing symlink is not exposed as a symlink: `readlink` fails, and the entry is reported as the file or directory it resolves to, so host paths are not revealed to clients.
+- `lstat` on a symlink can update the link's access time. The server reads the link on every getattr to decide whether it points outside the storage and must be flattened, and the kernel updates the link's atime when a symlink is read (subject to the mount's atime policy, for example `relatime`). POSIX does not require `lstat` to change the metadata it reports, so this is a known difference.
 
 ### WSFS
 

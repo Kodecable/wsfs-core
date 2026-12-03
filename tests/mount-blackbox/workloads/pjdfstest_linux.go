@@ -54,6 +54,11 @@ const pjdfstestPathMaxReason = "path reaches the host PATH_MAX once the server p
 // part of a broader test.
 const pjdfstestMknodCascadeReason = "file exercises mknod/mkfifo/bind/link, which wsfs does not support"
 
+// pjdfstestSymlinkAtimeReason is the known POSIX difference documented in
+// doc/technical.md: getattr reads a symlink to decide whether to flatten it,
+// and readlink updates the link's access time.
+const pjdfstestSymlinkAtimeReason = "getattr reads a symlink to flatten outside targets, which updates the link's atime"
+
 // pjdfstestExpectedFailureFiles lists the single files whose failures have a
 // known cause that is not tied to a whole directory.
 var pjdfstestExpectedFailureFiles = map[string]string{
@@ -85,6 +90,9 @@ var pjdfstestExpectedFailureFiles = map[string]string{
 	"rmdir/06.t":     pjdfstestMknodCascadeReason,
 	"symlink/08.t":   pjdfstestMknodCascadeReason,
 	"utimensat/00.t": pjdfstestMknodCascadeReason,
+
+	// Known POSIX difference: reading the link during getattr updates its atime.
+	"utimensat/05.t": pjdfstestSymlinkAtimeReason,
 }
 
 // pjdfstestFreeBSDDirs are the directories whose files exit immediately on a
@@ -158,7 +166,7 @@ func (pjdfstestWorkload) Run(ctx context.Context, env *harness.WorkloadEnv) erro
 	total := len(selected) + skippedRoot + skippedOS
 	env.Note("test files: %d selected of %d in %s", len(selected), total, testsDir)
 	env.Note("skipped: %d need root (chown/-u/-g), %d are FreeBSD-only", skippedRoot, skippedOS)
-	env.Note("known wsfs gaps treated as expected failures: mknod, mkfifo, link (and files exercising them), PATH_MAX paths")
+	env.Note("known wsfs gaps treated as expected failures: mknod, mkfifo, link (and files exercising them), PATH_MAX paths, symlink getattr atime")
 
 	workDir := filepath.Join(env.Mounts[0].Dir, pjdfstestMountSubdir)
 	if err := os.RemoveAll(workDir); err != nil {
