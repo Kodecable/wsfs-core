@@ -19,13 +19,13 @@ var (
 	}
 )
 
-func isUrlValid_os(v string) bool {
-	if len(v) >= 2 && v[1] == '/' {
-		// UNC path or Device path or Verbatim path
+func isPathValidOS(v string) bool {
+	if strings.Contains(v, ":") {
+		// NTFS alternate data streams and drive letters.
 		return false
 	}
-	if strings.Contains(v, ":") {
-		// NTFS Alternate Data Streams
+	if strings.Contains(v, "\\") {
+		// Windows treats '\' as a separator; the protocol uses '/'.
 		return false
 	}
 

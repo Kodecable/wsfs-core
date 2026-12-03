@@ -7,6 +7,7 @@ import (
 	"io"
 	"io/fs"
 	"os"
+	"strings"
 	"syscall"
 	"wsfs-core/internal/server/wsfs/timeval"
 	"wsfs-core/internal/share/wsfsprotocol"
@@ -32,7 +33,7 @@ func (s *session) convOwner(_ os.FileInfo) (ownerInfo wsfsprotocol.FileInfoFlags
 }
 
 func (s *session) cmdOpen(clientMark uint8, req wsfsprotocol.CmdOpenStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -137,7 +138,7 @@ func (s *session) cmdRead(clientMark uint8, req wsfsprotocol.CmdReadStruct) {
 }
 
 func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -206,7 +207,7 @@ func (s *session) cmdAllocate(clientMark uint8, _ wsfsprotocol.CmdAllocateStruct
 }
 
 func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -247,7 +248,7 @@ func (s *session) cmdSync(clientMark uint8, req wsfsprotocol.CmdSyncStruct) {
 }
 
 func (s *session) cmdMkdir(clientMark uint8, req wsfsprotocol.CmdMkdirStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -259,11 +260,16 @@ func (s *session) cmdMkdir(clientMark uint8, req wsfsprotocol.CmdMkdirStruct) {
 }
 
 func (s *session) cmdSymLink(clientMark uint8, req wsfsprotocol.CmdSymLinkStruct) {
-	if !util.IsUrlValid(req.TargetPath) || !util.IsUrlValid(req.FilePath) {
+	if !isSymlinkTargetValid(req.TargetPath) || !util.IsAbsPathValid(req.FilePath) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
-	if err := os.Symlink(s.storage.Path+req.TargetPath, s.storage.Path+req.FilePath); err != nil {
+	target := req.TargetPath
+	if strings.HasPrefix(target, "/") {
+		// Absolute targets are anchored to the storage root.
+		target = s.storage.Path + target
+	}
+	if err := os.Symlink(target, s.storage.Path+req.FilePath); err != nil {
 		s.writeRspError(clientMark, osErrCode(err), "syscall error")
 		return
 	}
@@ -271,7 +277,7 @@ func (s *session) cmdSymLink(clientMark uint8, req wsfsprotocol.CmdSymLinkStruct
 }
 
 func (s *session) cmdRemove(clientMark uint8, req wsfsprotocol.CmdRemoveStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -391,7 +397,7 @@ func (s *session) cmdSetFileLockWait(clientMark uint8, _ wsfsprotocol.CmdSetFile
 }
 
 func (s *session) cmdRename(clientMark uint8, req wsfsprotocol.CmdRenameStruct) {
-	if !util.IsUrlValid(req.OldPath) || !util.IsUrlValid(req.NewPath) {
+	if !util.IsAbsPathValid(req.OldPath) || !util.IsAbsPathValid(req.NewPath) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -424,7 +430,7 @@ func (s *session) cmdSetAttrByFD(clientMark uint8, req wsfsprotocol.CmdSetAttrBy
 }
 
 func (s *session) cmdFsStat(clientMark uint8, req wsfsprotocol.CmdFsStatStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}

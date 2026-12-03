@@ -27,7 +27,7 @@ func getPathAndDest(st *storage.Storage, req *http.Request) (path string, dest s
 		return
 	}
 
-	if !util.IsUrlValid(desturl.Path) {
+	if !util.IsAbsPathValid(desturl.Path) {
 		err = errInvalidDestination
 		return
 	}

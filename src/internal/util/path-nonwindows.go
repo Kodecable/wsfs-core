@@ -2,6 +2,6 @@
 
 package util
 
-func isUrlValid_os(string) bool {
+func isPathValidOS(string) bool {
 	return true
 }

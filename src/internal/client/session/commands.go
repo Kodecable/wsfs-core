@@ -1173,7 +1173,7 @@ func (s *Session) CmdGetXAttr(path string, key string, mode uint32) ([]byte, uin
 }
 
 func (s *Session) CmdListXAttr(path string, mode uint32) ([]byte, uint8) {
-	if !util.IsUrlValid(path) || mode&^wsfsprotocol.XATTR_NOFOLLOW != 0 {
+	if !util.IsAbsPathValid(path) || mode&^wsfsprotocol.XATTR_NOFOLLOW != 0 {
 		return nil, wsfsprotocol.ErrorInvalid
 	}
 	clientMark, ok := s.newClientMark()

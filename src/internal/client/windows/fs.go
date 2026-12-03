@@ -11,6 +11,7 @@ import (
 	"time"
 	"wsfs-core/internal/client/session"
 	"wsfs-core/internal/share/wsfsprotocol"
+	"wsfs-core/internal/util"
 
 	"github.com/winfsp/cgofuse/fuse"
 )
@@ -329,17 +330,17 @@ func (s *fileSystem) Rmdir(path string) int {
 
 func (s *fileSystem) Symlink(target string, newpath string) int {
 	//log.Warn().Str("Target", target).Str("Path", newpath).Msg("Symlink")
-	if !strings.HasPrefix(target, s.mountpoint) {
+	rel, ok := util.RelPathUnderRoot(s.mountpoint, target)
+	if !ok {
 		return -fuse.EACCES
 	}
-	target = strings.TrimPrefix(target, s.mountpoint)
 
-	s.delParentCache(target)
-	s.deletePathState(target)
+	s.delParentCache(rel)
+	s.deletePathState(rel)
 	s.delParentCache(newpath)
 	s.deletePathState(newpath)
 
-	code := s.session.CmdSymLink(target, newpath)
+	code := s.session.CmdSymLink(rel, newpath)
 	return errnoFromCode(code)
 }
 

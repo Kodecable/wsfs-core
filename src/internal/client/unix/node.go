@@ -385,13 +385,14 @@ var _ = (fusefs.NodeSymlinker)((*fsNode)(nil))
 
 func (n *fsNode) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*fusefs.Inode, syscall.Errno) {
 	wipeDirCache(&n.dirCache)
-	if !strings.HasPrefix(target, n.fsdata.mountpoint) {
+
+	rel, ok := util.RelPathUnderRoot(n.fsdata.mountpoint, target)
+	if !ok {
 		return nil, syscall.EACCES
 	}
-	target = strings.TrimPrefix(target, n.fsdata.mountpoint)
 
 	p := filepath.Join(n.path(), name)
-	code := n.fsdata.session.CmdSymLink(target, p)
+	code := n.fsdata.session.CmdSymLink(rel, p)
 	if code != wsfsprotocol.ErrorOK {
 		return nil, errnoFromCode(code)
 	}

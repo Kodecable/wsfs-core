@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"wsfs-core/internal/server/wsfs/copyfilerange"
 	"wsfs-core/internal/server/wsfs/fallocate"
@@ -118,7 +119,7 @@ func (s *session) convOwner(fi os.FileInfo) (ownerInfo wsfsprotocol.FileInfoFlag
 }
 
 func (s *session) cmdOpen(clientMark uint8, req wsfsprotocol.CmdOpenStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -251,7 +252,7 @@ func (s *session) cmdRead(clientMark uint8, req wsfsprotocol.CmdReadStruct) {
 }
 
 func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -352,7 +353,7 @@ func (s *session) cmdAllocate(clientMark uint8, req wsfsprotocol.CmdAllocateStru
 }
 
 func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -421,7 +422,7 @@ func (s *session) cmdSync(clientMark uint8, req wsfsprotocol.CmdSyncStruct) {
 }
 
 func (s *session) cmdMkdir(clientMark uint8, req wsfsprotocol.CmdMkdirStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -443,14 +444,18 @@ func (s *session) cmdMkdir(clientMark uint8, req wsfsprotocol.CmdMkdirStruct) {
 }
 
 func (s *session) cmdSymLink(clientMark uint8, req wsfsprotocol.CmdSymLinkStruct) {
-	if !util.IsUrlValid(req.TargetPath) || !util.IsUrlValid(req.FilePath) {
+	if !isSymlinkTargetValid(req.TargetPath) || !util.IsAbsPathValid(req.FilePath) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
-	aOldPath := s.storage.Path + req.TargetPath
+	target := req.TargetPath
+	if strings.HasPrefix(target, "/") {
+		// Absolute targets are anchored to the storage root.
+		target = s.storage.Path + target
+	}
 	aNewPath := s.storage.Path + req.FilePath
 
-	err := syscall.Symlink(aOldPath, aNewPath)
+	err := syscall.Symlink(target, aNewPath)
 
 	if err != nil {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
@@ -460,7 +465,7 @@ func (s *session) cmdSymLink(clientMark uint8, req wsfsprotocol.CmdSymLinkStruct
 }
 
 func (s *session) cmdRemove(clientMark uint8, req wsfsprotocol.CmdRemoveStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -476,7 +481,7 @@ func (s *session) cmdRemove(clientMark uint8, req wsfsprotocol.CmdRemoveStruct) 
 }
 
 func (s *session) cmdRmDir(clientMark uint8, req wsfsprotocol.CmdRmDirStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -492,7 +497,7 @@ func (s *session) cmdRmDir(clientMark uint8, req wsfsprotocol.CmdRmDirStruct) {
 }
 
 func (s *session) cmdFsStat(clientMark uint8, req wsfsprotocol.CmdFsStatStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -663,7 +668,7 @@ func (s *session) cmdCloneFileRange(clientMark uint8, req wsfsprotocol.CmdCloneF
 }
 
 func (s *session) cmdRename(clientMark uint8, req wsfsprotocol.CmdRenameStruct) {
-	if !util.IsUrlValid(req.OldPath) || !util.IsUrlValid(req.NewPath) {
+	if !util.IsAbsPathValid(req.OldPath) || !util.IsAbsPathValid(req.NewPath) {
 		s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -747,7 +752,7 @@ func (s *session) cmdSetAttrByFD(clientMark uint8, req wsfsprotocol.CmdSetAttrBy
 }
 
 func (s *session) cmdLink(clientMark uint8, req wsfsprotocol.CmdLinkStruct) {
-	if !util.IsUrlValid(req.TargetPath) || !util.IsUrlValid(req.FilePath) {
+	if !util.IsAbsPathValid(req.TargetPath) || !util.IsAbsPathValid(req.FilePath) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}

@@ -209,7 +209,7 @@ func (s *Server) ServeHTTP(rsp_ http.ResponseWriter, req *http.Request) {
 		rsp.Header().Set("Server", s.serverHeader)
 	}
 
-	if !util.IsUrlValid(req.URL.Path) {
+	if !util.IsAbsPathValid(req.URL.Path) {
 		s.ServeErrorPage(rsp, req, http.StatusBadRequest, "invalid URL path")
 		return
 	}

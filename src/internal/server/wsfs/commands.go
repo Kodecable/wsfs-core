@@ -42,6 +42,17 @@ func putBuf(buf *util.Buffer) {
 	bufPool.Put(buf)
 }
 
+// isSymlinkTargetValid reports whether a symlink target is acceptable. An
+// absolute target names a path below the storage root; a relative target is
+// resolved against the directory that holds the link and must not contain ".."
+// components, so it can never leave the storage.
+func isSymlinkTargetValid(v string) bool {
+	if strings.HasPrefix(v, "/") {
+		return util.IsAbsPathValid(v)
+	}
+	return util.IsRelPathValid(v)
+}
+
 func (s *session) dispatchCommand(r io.Reader) (err error) {
 	var header [2]byte
 	_, err = io.ReadFull(r, header[:])
@@ -212,7 +223,7 @@ func (s *session) getAttr(apath string) (fs.FileInfo, timeval.Times, error) {
 func (s *session) cmdReadDir(clientMark uint8, req wsfsprotocol.CmdReadDirStruct) {
 	path := req.Path
 
-	if !util.IsUrlValid(path) {
+	if !util.IsAbsPathValid(path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -274,7 +285,7 @@ func (s *session) cmdReadDir(clientMark uint8, req wsfsprotocol.CmdReadDirStruct
 func (s *session) cmdGetAttr(clientMark uint8, req wsfsprotocol.CmdGetAttrStruct) {
 	lpath := req.Path
 
-	if !util.IsUrlValid(lpath) {
+	if !util.IsAbsPathValid(lpath) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -401,7 +412,7 @@ const (
 func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPlusStruct) {
 	path := req.Path
 
-	if !util.IsUrlValid(path) {
+	if !util.IsAbsPathValid(path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -593,7 +604,7 @@ func (s *session) writeRspWriteStreamClose(clientMark uint8, written uint64) {
 }
 
 func (s *session) cmdSetXAttr(clientMark uint8, req wsfsprotocol.CmdSetXAttrStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -615,7 +626,7 @@ func (s *session) cmdSetXAttr(clientMark uint8, req wsfsprotocol.CmdSetXAttrStru
 }
 
 func (s *session) cmdGetXAttr(clientMark uint8, req wsfsprotocol.CmdGetXAttrStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -639,7 +650,7 @@ func (s *session) cmdGetXAttr(clientMark uint8, req wsfsprotocol.CmdGetXAttrStru
 }
 
 func (s *session) cmdListXAttr(clientMark uint8, req wsfsprotocol.CmdListXAttrStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
@@ -660,7 +671,7 @@ func (s *session) cmdListXAttr(clientMark uint8, req wsfsprotocol.CmdListXAttrSt
 }
 
 func (s *session) cmdRemoveXAttr(clientMark uint8, req wsfsprotocol.CmdRemoveXAttrStruct) {
-	if !util.IsUrlValid(req.Path) {
+	if !util.IsAbsPathValid(req.Path) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
 		return
 	}
