@@ -272,9 +272,10 @@ func (s *fileSystem) Open(path string, winflag int) (errc int, fh uint64) {
 }
 
 func (s *fileSystem) Getattr(path string, stat *fuse.Stat_t, fh uint64) (errc int) {
-	if fh != 0 {
+	if fh != ^uint64(0) {
 		// fstat: the path may already be gone after unlink, so ask the server
-		// by descriptor and skip the path-keyed caches.
+		// by descriptor and skip the path-keyed caches. cgofuse passes
+		// ^uint64(0) when the request carries no file handle.
 		fi, code := s.session.CmdGetAttrByFD(uint32(fh))
 		if code != wsfsprotocol.ErrorOK {
 			return errnoFromCode(code)

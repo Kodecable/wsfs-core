@@ -82,6 +82,7 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 	host.SetCapOpenTrunc(true)
 	host.SetCapReaddirPlus(true)
 	if !host.Mount(mountpoint, opts) {
+		exitCode.Store(1)
 		destroyOnce.Do(func() {
 			close(destroyed)
 		})
