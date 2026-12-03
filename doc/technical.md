@@ -95,6 +95,8 @@ RealIpHeader = "X-Forwarded-For"
 
 WSFS-Core does not harden its sandbox with chroot, jails or namespaces: it runs with the permissions of the user that starts it, and enforces the storage boundary itself (the rules below). Harden that user through the host's own user system, or put the process in a chroot, jail or container yourself if you need more.
 
+A cheap first step is the service unit itself: run the server as a dedicated user and let systemd restrict the paths it can reach, for example `User=wsfs`, `ProtectSystem=strict`, `ProtectHome=yes`, `PrivateTmp=yes`, `ReadWritePaths=/srv/wsfs` and `InaccessiblePaths=` for paths that must stay out of reach. An outside-pointing symlink can then only reach what the unit grants, without a chroot or container.
+
 - A symlink that resolves inside its storage is served as a symlink: the protocol reports the target relative to the storage root, and the mount clients rewrite it under their mount point.
 - A symlink that resolves outside its storage is an intentional administrator setup and is usable like any other path, including through WebDAV and the WebUI; reads and writes through it follow the server's permissions.
 - A symlink created through WSFS cannot name a host path. Its target is either absolute, which is interpreted relative to the storage root, or relative, which is resolved against the directory that holds the link. Neither form may contain `.` or `..` components, so a created symlink can never leave the storage; leaving it requires an outside-pointing symlink the administrator already created. A relative target is stored as written, so moving the link keeps the target relative to the link's new directory.
@@ -279,6 +281,12 @@ When the backend exposes an inode number, the server combines it with the device
 The mount clients forward explicit timestamp changes to the server. Reads that hit the client's memory cache do not update atime; only reads that reach the server let the backend filesystem update it according to its own mount policy. This keeps cached reads cheap, and modern systems care little about atime.
 
 On Linux 32-bit systems, the server uses time64-compatible system calls where necessary to avoid the Y2038 limitation. The protocol can carry timestamps beyond 2038, subject to the capabilities of the backend filesystem and operating system.
+
+### Ownership and Identity
+
+WSFS and this implementation neither transmit nor map user or group ids; they only distinguish whether an object belongs to the user and group the session runs as. Mount clients therefore operate with, and see, the server's runtime identity. This is deliberate: it keeps deployment and the implementation simple, and it is portable across platforms.
+
+The conversion and recognition rules are documented with the server and client. See the Symlinks section for the security considerations.
 
 ### Request Scheduling and Splitting
 
