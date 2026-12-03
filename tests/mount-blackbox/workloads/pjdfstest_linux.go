@@ -34,14 +34,13 @@ import (
 
 const pjdfstestMountSubdir = "pjdfstest"
 
-// pjdfstestExpectedFailureDirs lists the test directories whose failures are
-// known wsfs gaps: the protocol has no mknod command (mknod/mkfifo) and the
-// test server leaves hard links disabled.
-var pjdfstestExpectedFailureDirs = map[string]string{
-	"mknod":  "wsfs has no mknod command, so mknod fails with ENOTSUP",
-	"mkfifo": "wsfs has no mknod command, so mkfifo fails with ENOTSUP",
-	"link":   "hard links are disabled on the test server (WSFS.EnableLink)",
-}
+// pjdfstestMknodReason, pjdfstestMkfifoReason and pjdfstestLinkReason are the
+// causes shared by the files that call an operation wsfs does not serve.
+const (
+	pjdfstestMknodReason  = "wsfs has no mknod command, so mknod fails with ENOTSUP"
+	pjdfstestMkfifoReason = "wsfs has no mknod command, so mkfifo fails with ENOTSUP"
+	pjdfstestLinkReason   = "hard links are disabled on the test server (WSFS.EnableLink)"
+)
 
 // pjdfstestPathMaxReason is the cause shared by the path-length tests: they
 // build a name close to PATH_MAX and expect the operation to succeed, but the
@@ -59,18 +58,36 @@ const pjdfstestMknodCascadeReason = "file exercises mknod/mkfifo/bind/link, whic
 // and readlink updates the link's access time.
 const pjdfstestSymlinkAtimeReason = "getattr reads a symlink to flatten outside targets, which updates the link's atime"
 
-// pjdfstestExpectedFailureFiles lists the single files whose failures have a
-// known cause that is not tied to a whole directory.
+// pjdfstestExpectedFailureFiles lists the files whose failures have a known
+// cause. The mknod, mkfifo and link directories are listed file by file: only
+// the files that reach the unsupported call fail, while the rest test errors
+// the kernel reports before the call or need chflags, and pass.
 var pjdfstestExpectedFailureFiles = map[string]string{
 	"chmod/03.t":     pjdfstestPathMaxReason,
 	"ftruncate/03.t": pjdfstestPathMaxReason,
+	"link/03.t":      pjdfstestPathMaxReason,
 	"mkdir/03.t":     pjdfstestPathMaxReason,
+	"mkfifo/03.t":    pjdfstestPathMaxReason,
+	"mknod/03.t":     pjdfstestPathMaxReason,
 	"open/03.t":      pjdfstestPathMaxReason,
 	"rename/02.t":    pjdfstestPathMaxReason,
 	"rmdir/03.t":     pjdfstestPathMaxReason,
 	"symlink/03.t":   pjdfstestPathMaxReason,
 	"truncate/03.t":  pjdfstestPathMaxReason,
 	"unlink/03.t":    pjdfstestPathMaxReason,
+
+	// The files in the mknod, mkfifo and link directories that reach the
+	// unsupported call itself.
+	"mknod/01.t":  pjdfstestMknodReason,
+	"mknod/02.t":  pjdfstestMknodReason,
+	"mknod/08.t":  pjdfstestMknodReason,
+	"mkfifo/01.t": pjdfstestMkfifoReason,
+	"mkfifo/02.t": pjdfstestMkfifoReason,
+	"mkfifo/09.t": pjdfstestMkfifoReason,
+	"link/01.t":   pjdfstestLinkReason,
+	"link/02.t":   pjdfstestLinkReason,
+	"link/09.t":   pjdfstestLinkReason,
+	"link/10.t":   pjdfstestLinkReason,
 
 	// Files that exercise mknod/mkfifo/bind or hard links as part of a
 	// broader test.
@@ -121,7 +138,6 @@ func (pjdfstestWorkload) Timeout() time.Duration { return 20 * time.Minute }
 
 type pjdfstestResult struct {
 	path     string
-	dir      string
 	passed   bool
 	ok       int
 	notOK    int
@@ -205,9 +221,6 @@ func (pjdfstestWorkload) Run(ctx context.Context, env *harness.WorkloadEnv) erro
 		todoCount += res.todo
 		rel := pjdfstestRel(testsDir, res.path)
 		reason, knownGap := pjdfstestExpectedFailureFiles[rel]
-		if !knownGap {
-			reason, knownGap = pjdfstestExpectedFailureDirs[res.dir]
-		}
 		switch {
 		case knownGap && !res.passed:
 			expectedFailed = append(expectedFailed, rel)
@@ -336,7 +349,6 @@ func runPjdfstestFile(ctx context.Context, dir, path string) pjdfstestResult {
 	err := cmd.Run()
 	res := pjdfstestResult{
 		path:     path,
-		dir:      filepath.Base(filepath.Dir(path)),
 		passed:   err == nil,
 		duration: time.Since(start),
 		output:   out.String(),
