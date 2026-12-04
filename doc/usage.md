@@ -20,7 +20,7 @@ This command requires a configuration flag. Most options are intentionally desig
 
 For more information about configuration files, see [server-config-example.toml](https://github.com/Kodecable/wsfs-core/blob/main/doc/server-config-example.toml).
 
-For running the server as a systemd service, see [wsfs-systemd-service-example.service](https://github.com/Kodecable/wsfs-core/blob/main/doc/server-config-example.service).
+For running the server as a systemd service, see [server-config-example.service](https://github.com/Kodecable/wsfs-core/blob/main/doc/server-config-example.service).
 
 For systemd socket activation, install [server-config-example.socket](https://github.com/Kodecable/wsfs-core/blob/main/doc/server-config-example.socket) as `wsfs.socket`, set `Network = "systemd_socket"`, and enable the socket unit instead of the service:
 
