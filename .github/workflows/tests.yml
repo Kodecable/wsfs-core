@@ -54,14 +54,16 @@ jobs:
           done
 
       # build.sh cross-compiles every shipped binary with CGO disabled, so the
-      # full module must stay buildable without a C toolchain.
+      # full module must stay buildable without a C toolchain. This includes the
+      # 32-bit Linux targets, which only build again since go-fuse v3.
       - name: Cross build
         working-directory: src
         env:
           CGO_ENABLED: "0"
+          GOARM: "7"
         run: |
-          for target in windows darwin freebsd; do
-            GOOS="${target}" go build ./...
+          for target in windows/amd64 windows/arm64 darwin/amd64 darwin/arm64 freebsd/amd64 linux/386 linux/arm; do
+            GOOS="${target%/*}" GOARCH="${target#*/}" go build ./...
           done
 
   unit-windows:
