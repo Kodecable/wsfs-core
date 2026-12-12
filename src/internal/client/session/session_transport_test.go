@@ -2,8 +2,10 @@ package session
 
 import (
 	"bytes"
+	"errors"
 	"testing"
 	"wsfs-core/internal/share/wsfsprotocol"
+	"wsfs-core/internal/util"
 )
 
 func newDirectReadTestSession(t *testing.T, clientMark uint8) *Session {
@@ -77,13 +79,19 @@ func TestDirectReadSlotRejectsOverflow(t *testing.T) {
 func TestDirectReadSlotFinishesOnConnectionError(t *testing.T) {
 	s := newDirectReadTestSession(t, 20)
 	slot := s.registerDirectRead(20, make([]byte, 4))
-	s.failPending()
+	connDone := make(chan struct{})
+	s.failPending(connDone)
 	<-slot.done
 	if slot.err != ErrConnectionLost {
 		t.Fatalf("err = %v, want ErrConnectionLost", slot.err)
 	}
 	if s.directReadSlots[20].Load() != nil {
 		t.Fatal("connection shutdown left direct read slot registered")
+	}
+	select {
+	case <-connDone:
+	default:
+		t.Fatal("failPending did not close connDone")
 	}
 	select {
 	case rsp := <-s.responses[20]:
@@ -94,4 +102,163 @@ func TestDirectReadSlotFinishesOnConnectionError(t *testing.T) {
 	default:
 	}
 	putDirectReadSlot(slot)
+}
+
+func TestWaitResponseReturnsConnectionLostWhenConnCloses(t *testing.T) {
+	s := newDirectReadTestSession(t, 21)
+	defer s.releaseClientMark(21)
+
+	connDone := make(chan struct{})
+	s.failPending(connDone)
+
+	rsp, err := s.waitResponse(21, connDone)
+	if !errors.Is(err, ErrConnectionLost) || rsp != nil {
+		t.Fatalf("waitResponse = (%v, %v), want (nil, ErrConnectionLost)", rsp, err)
+	}
+}
+
+func TestWaitResponsePrefersBufferedResponseOverClosedConn(t *testing.T) {
+	s := newDirectReadTestSession(t, 22)
+	defer s.releaseClientMark(22)
+
+	buf := bufPool.Get().(*util.Buffer)
+	buf.Reset()
+	_, _ = buf.Write([]byte{22, wsfsprotocol.ErrorOK})
+	s.responses[22] <- buf
+
+	connDone := make(chan struct{})
+	s.failPending(connDone)
+
+	got, err := s.waitResponse(22, connDone)
+	if err != nil {
+		t.Fatalf("waitResponse returned error %v despite buffered response", err)
+	}
+	if got != buf {
+		t.Fatalf("waitResponse returned unexpected buffer")
+	}
+	bufPool.Put(got)
+}
+
+func TestWaitResponseMarkReuseIsolatedAcrossConnections(t *testing.T) {
+	s := newDirectReadTestSession(t, 23)
+
+	// Connection 1 fails without queuing anything in responses[23].
+	connDone1 := make(chan struct{})
+	s.failPending(connDone1)
+	if rsp, err := s.waitResponse(23, connDone1); !errors.Is(err, ErrConnectionLost) || rsp != nil {
+		t.Fatalf("conn1 waitResponse = (%v, %v), want (nil, ErrConnectionLost)", rsp, err)
+	}
+	s.releaseClientMark(23)
+
+	// Connection 2 reuses mark 23 with a fresh connDone2.
+	s.marks[23].Lock()
+	s.lifecycleLock.Lock()
+	s.activeReqs = 1
+	s.lifecycleLock.Unlock()
+	defer s.releaseClientMark(23)
+
+	connDone2 := make(chan struct{})
+	buf := bufPool.Get().(*util.Buffer)
+	buf.Reset()
+	_, _ = buf.Write([]byte{23, wsfsprotocol.ErrorOK})
+	s.responses[23] <- buf
+
+	got, err := s.waitResponse(23, connDone2)
+	if err != nil || got != buf {
+		t.Fatalf("conn2 waitResponse = (%v, %v), want (%v, nil)", got, err, buf)
+	}
+	bufPool.Put(got)
+}
+
+func TestWriteStreamAbortAndReleaseDrainsBufferedErrors(t *testing.T) {
+	s := newDirectReadTestSession(t, 24)
+	connDone := make(chan struct{})
+	ws := &WriteStream{
+		session:    s,
+		clientMark: 24,
+		connDone:   connDone,
+		closed:     true,
+	}
+
+	// Simulate two error frames sent by the server before the dead connection's
+	// readLoop exits and closes connDone.
+	go func() {
+		for range 2 {
+			buf := bufPool.Get().(*util.Buffer)
+			buf.Reset()
+			_, _ = buf.Write([]byte{24, wsfsprotocol.ErrorIO})
+			s.responses[24] <- buf
+		}
+		s.failPending(connDone)
+	}()
+
+	ws.abortAndRelease()
+
+	if !s.marks[24].TryLock() {
+		t.Fatal("abortAndRelease did not release mark")
+	}
+	s.marks[24].Unlock()
+	select {
+	case rsp := <-s.responses[24]:
+		if rsp != nil {
+			bufPool.Put(rsp)
+		}
+		t.Fatal("abortAndRelease left buffered response behind")
+	default:
+	}
+}
+
+func TestWaitResponseNilConnDoneReturnsConnectionLost(t *testing.T) {
+	s := newDirectReadTestSession(t, 25)
+	defer s.releaseClientMark(25)
+
+	rsp, err := s.waitResponse(25, nil)
+	if !errors.Is(err, ErrConnectionLost) || rsp != nil {
+		t.Fatalf("waitResponse(nil) = (%v, %v), want (nil, ErrConnectionLost)", rsp, err)
+	}
+}
+
+func TestWriteStreamCloseConsumesTrailingOKAfterErrorUnknown(t *testing.T) {
+	s := newDirectReadTestSession(t, 26)
+	defer s.releaseClientMark(26)
+
+	connDone := make(chan struct{})
+	ws := &WriteStream{
+		session:    s,
+		clientMark: 26,
+		connDone:   connDone,
+		closed:     true,
+	}
+
+	// Simulate the server sending a chunk ErrorUnknown followed by the
+	// mandatory trailing RspWriteStreamClose (ErrorOK) after IsEnd.
+	go func() {
+		errBuf := bufPool.Get().(*util.Buffer)
+		errBuf.Reset()
+		_, _ = errBuf.Write([]byte{26, wsfsprotocol.ErrorUnknown})
+		_ = (wsfsprotocol.RspError{Desc: "syscall error"}).WriteToBuffer(errBuf)
+		s.responses[26] <- errBuf
+
+		okBuf := bufPool.Get().(*util.Buffer)
+		okBuf.Reset()
+		_, _ = okBuf.Write([]byte{26, wsfsprotocol.ErrorOK})
+		_ = (wsfsprotocol.RspWriteStreamClose{Written: 4096}).WriteToBuffer(okBuf)
+		s.responses[26] <- okBuf
+	}()
+
+	written, code, desc := ws.waitCloseResponse()
+	if code != wsfsprotocol.ErrorOK || written != 4096 || desc != "" {
+		t.Fatalf("waitCloseResponse = (%d, %d, %q), want (4096, ErrorOK, \"\")", written, code, desc)
+	}
+	if errCode, errDesc := ws.WriteError(); errCode != wsfsprotocol.ErrorUnknown || errDesc != "syscall error" {
+		t.Fatalf("WriteError = (%d, %q), want (ErrorUnknown, \"syscall error\")", errCode, errDesc)
+	}
+	select {
+	case rsp := <-s.responses[26]:
+		if rsp != nil {
+			bufPool.Put(rsp)
+		}
+		t.Fatal("mark 26 still holds a response after Close returned")
+	default:
+	}
 }

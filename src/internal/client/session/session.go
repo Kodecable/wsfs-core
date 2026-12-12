@@ -67,6 +67,7 @@ type Session struct {
 	activeReqs    int
 
 	conn      *websocket.Conn
+	connDone  chan struct{}
 	writer    websocket.MessageWriter
 	writeBuf  []byte
 	writeLock sync.Mutex
@@ -87,26 +88,17 @@ type Session struct {
 	// therefore reuse the mark without changing the old caller's result.
 	//
 	// The atomic pointers publish a slot from the request goroutine to the read
-	// loop. After a direct request is written, the read loop and its stopConn
-	// defer are the only paths that remove the slot, and those paths are
-	// serialized. Setup failure may race with connection shutdown, so it uses a
-	// single CompareAndSwap to determine whether the caller or stopConn owns
-	// cleanup. The caller returns the detached slot to directReadSlotPool only
-	// after receiving its signal.
+	// loop while writeLock is held, after beginUserRequest confirms s.conn is
+	// active. Because stopConn clears s.conn under writeLock before running
+	// failPending, only the read loop and its stopConn defer ever remove the
+	// slot, and those paths are serialized. The caller returns the detached slot
+	// to directReadSlotPool only after receiving its signal.
 	responses       [256]chan *util.Buffer
 	directReadSlots [256]atomic.Pointer[directReadSlot]
 	lastMark        atomic.Uint32
 	marks           [256]sync.Mutex
-	// markGen identifies the request that owns a mark; lostGen records the
-	// request a connection-loss sentinel was produced for. A sentinel that
-	// arrives after its request finished is ignored by the next request that
-	// reuses the mark.
-	markGen [256]atomic.Uint32
-	lostGen [256]atomic.Uint32
 
-	// Reliable response channel state. relMu guards relWaiters and is also
-	// held while a reliable request allocates its mark, so that the
-	// connection-loss sweep never mistakes it for a direct-response request.
+	// Reliable response channel state. relMu guards relWaiters and their state.
 	relMu        sync.Mutex
 	relWaiters   map[uint8]*relWaiter
 	reliableWake chan struct{}
@@ -187,7 +179,6 @@ func (s *Session) newClientMark() (uint8, bool) {
 			break
 		}
 	}
-	s.markGen[v].Add(1)
 	return v, true
 }
 
@@ -217,15 +208,21 @@ func (s *Session) Wait() error {
 
 func (s *Session) takeConn(conn *websocket.Conn) {
 	conn.SetReadLimit(int64(maxFrameSize))
+	connDone := make(chan struct{})
+	connCtx, connCtxCancel := context.WithCancel(context.Background())
+	s.writeLock.Lock()
 	s.conn = conn
-	s.connCtx, s.connCtxCancel = context.WithCancel(context.Background())
-	go s.readLoop(conn)
+	s.connDone = connDone
+	s.connCtx = connCtx
+	s.connCtxCancel = connCtxCancel
+	s.writeLock.Unlock()
+	go s.readLoop(conn, connDone)
 	if s.pingInterval > 0 {
-		go s.pingLoop(conn, s.connCtx)
+		go s.pingLoop(conn, connCtx, connCtxCancel)
 	}
 }
 
-func (s *Session) pingLoop(conn *websocket.Conn, ctx context.Context) {
+func (s *Session) pingLoop(conn *websocket.Conn, ctx context.Context, connCancel context.CancelFunc) {
 	ticker := time.NewTicker(s.pingInterval)
 	defer ticker.Stop()
 
@@ -247,7 +244,7 @@ func (s *Session) pingLoop(conn *websocket.Conn, ctx context.Context) {
 			s.connErr = err
 		}
 		_ = conn.CloseNow()
-		s.connCtxCancel()
+		connCancel()
 		return
 	}
 }
@@ -287,7 +284,7 @@ func (s *Session) Close() error {
 	}
 }
 
-func (s *Session) stopConn() {
+func (s *Session) stopConn(connDone chan struct{}) {
 	s.lifecycleLock.Lock()
 	gracefulClose := s.state == sessionStateClosing
 	if gracefulClose {
@@ -303,6 +300,7 @@ func (s *Session) stopConn() {
 	s.writeLock.Lock()
 	conn := s.conn
 	s.conn = nil
+	s.connDone = nil
 	s.writeLock.Unlock()
 	if conn != nil && !gracefulClose {
 		_ = conn.CloseNow()
@@ -316,7 +314,7 @@ func (s *Session) stopConn() {
 	s.connErrLock.Unlock()
 
 	if gracefulClose {
-		s.failPending()
+		s.failPending(connDone)
 		if websocket.CloseStatus(s.connErr) == websocket.StatusNormalClosure || websocket.CloseStatus(s.connErr) == websocket.StatusGoingAway {
 			s.exit(nil)
 		} else {
@@ -325,51 +323,45 @@ func (s *Session) stopConn() {
 		return
 	}
 
-	s.failPending()
+	s.failPending(connDone)
 
 	s.errorMode()
 }
 
-// failPending delivers ErrConnectionLost to every command that waits for a
-// direct response. Reliable requests are left waiting: their results are
-// delivered through the reliable channel after the session is resumed.
-func (s *Session) failPending() {
-	s.relMu.Lock()
-	defer s.relMu.Unlock()
+// failPending wakes every command that was waiting on the dead connection:
+// normal requests observe connDone closing, and direct reads have their
+// private slots finished. Reliable requests are left waiting: their results
+// are delivered through the reliable channel after the session is resumed.
+func (s *Session) failPending(connDone chan struct{}) {
+	if connDone != nil {
+		close(connDone)
+	}
 	for i := range 256 {
-		if s.marks[i].TryLock() {
-			s.marks[i].Unlock()
-			continue
-		}
-		if s.relWaiters[uint8(i)] != nil {
-			continue
-		}
 		if slot := s.directReadSlots[i].Load(); slot != nil {
 			s.finishDirectRead(uint8(i), slot, 0, ErrConnectionLost)
-			continue
-		}
-		s.lostGen[i].Store(s.markGen[i].Load())
-		select {
-		case s.responses[i] <- nil:
-		default:
-			// A real response is already buffered; it wins.
 		}
 	}
 }
 
-// waitResponse waits for the final response of a request. The buffer is nil
-// when the connection was lost and no response will arrive.
-func (s *Session) waitResponse(clientMark uint8) (*util.Buffer, error) {
-	for {
-		buf := <-s.responses[clientMark]
-		if buf != nil {
+// waitResponse waits for the next response of a request or for the connection
+// that carried the request to close. Because connDone closes only after
+// readLoop has exited, a non-blocking check after <-connDone observes any
+// response that arrived just before the connection dropped. A nil connDone
+// returns ErrConnectionLost immediately rather than blocking indefinitely.
+func (s *Session) waitResponse(clientMark uint8, connDone <-chan struct{}) (*util.Buffer, error) {
+	if connDone == nil {
+		return nil, ErrConnectionLost
+	}
+	select {
+	case buf := <-s.responses[clientMark]:
+		return buf, nil
+	case <-connDone:
+		select {
+		case buf := <-s.responses[clientMark]:
 			return buf, nil
-		}
-		if s.lostGen[clientMark].Load() == s.markGen[clientMark].Load() {
+		default:
 			return nil, ErrConnectionLost
 		}
-		// A sentinel for an earlier request that reused this mark; the real
-		// response is still on its way.
 	}
 }
 
@@ -386,19 +378,8 @@ func putDirectReadSlot(slot *directReadSlot) {
 	slot.dest = nil
 	slot.n = 0
 	slot.code = 0
+	slot.err = nil
 	directReadSlotPool.Put(slot)
-}
-
-// cancelDirectReadSetup handles the only slot-removal race outside the read
-// loop: requireWrite may fail while its CloseNow concurrently starts stopConn.
-// A direct request has not been sent, so either path may finish the slot.
-func (s *Session) cancelDirectReadSetup(clientMark uint8, slot *directReadSlot) {
-	if s.directReadSlots[clientMark].CompareAndSwap(slot, nil) {
-		s.releaseClientMark(clientMark)
-	} else {
-		<-slot.done
-	}
-	putDirectReadSlot(slot)
 }
 
 func (s *Session) finishDirectRead(clientMark uint8, slot *directReadSlot, code uint8, err error) {
@@ -457,28 +438,39 @@ func (s *Session) readDirectResponse(clientMark uint8, code uint8, reader io.Rea
 	return true, nil
 }
 
-func (s *Session) requireWrite() (ok bool) {
+func (s *Session) requireWrite() (<-chan struct{}, bool) {
+	return s.requireWriteLocked(nil)
+}
+
+func (s *Session) requireWriteOn(expected <-chan struct{}) bool {
+	_, ok := s.requireWriteLocked(expected)
+	return ok
+}
+
+func (s *Session) requireWriteLocked(expected <-chan struct{}) (<-chan struct{}, bool) {
 	s.writeLock.Lock()
 
-	if s.conn == nil {
+	if s.conn == nil || (expected != nil && s.connDone != expected) {
 		s.writeLock.Unlock()
-		return false
+		return nil, false
 	}
 
 	conn := s.conn
+	connDone := s.connDone
 	writer, err := conn.Writer(context.Background(), websocket.MessageBinary)
 	if err != nil {
 		if s.connErrLock.TryLock() {
 			s.connErr = err
 		}
 		s.conn = nil
+		s.connDone = nil
 		_ = conn.CloseNow()
 		s.connCtxCancel()
 		s.writeLock.Unlock()
-		return false
+		return nil, false
 	}
 	s.writer = writer
-	return true
+	return connDone, true
 }
 
 func (s *Session) writeDone(err error) {
@@ -494,6 +486,7 @@ func (s *Session) writeDone(err error) {
 		}
 		conn := s.conn
 		s.conn = nil
+		s.connDone = nil
 		if conn != nil {
 			_ = conn.CloseNow()
 		}
@@ -505,8 +498,19 @@ func (s *Session) writeDone(err error) {
 // beginRequest is the internal entry point. It performs no activity
 // accounting: the reliable-response consumer and the cursor advance use it so
 // that an idle session does not look active.
-func (s *Session) beginRequest(clientMark uint8, cmd uint8) (ok bool) {
-	if !s.requireWrite() {
+func (s *Session) beginRequest(clientMark uint8, cmd uint8) (<-chan struct{}, bool) {
+	connDone, ok := s.requireWrite()
+	if !ok {
+		return nil, false
+	}
+	s.writeBuf = append(s.writeBuf[:0], clientMark, cmd)
+	return connDone, true
+}
+
+// beginStreamRequest starts a subsequent frame on a stream that is bound to
+// the connection identified by expectedConnDone.
+func (s *Session) beginStreamRequest(clientMark uint8, cmd uint8, expectedConnDone <-chan struct{}) bool {
+	if !s.requireWriteOn(expectedConnDone) {
 		return false
 	}
 	s.writeBuf = append(s.writeBuf[:0], clientMark, cmd)
@@ -516,12 +520,12 @@ func (s *Session) beginRequest(clientMark uint8, cmd uint8) (ok bool) {
 // beginUserRequest is the entry point of every command that comes from the
 // filesystem. It counts the request so that the periodic fallback can break a
 // stale reliable channel after inactivity.
-func (s *Session) beginUserRequest(clientMark uint8, cmd uint8) (ok bool) {
+func (s *Session) beginUserRequest(clientMark uint8, cmd uint8) (<-chan struct{}, bool) {
 	s.requestsSinceTick.Add(1)
 	return s.beginRequest(clientMark, cmd)
 }
 
-func (s *Session) readLoop(conn *websocket.Conn) {
+func (s *Session) readLoop(conn *websocket.Conn, connDone chan struct{}) {
 	defer func() {
 		if err := util.RecoverValue(recover()); err != nil {
 			log.Error().Err(err).Msg("Read loop panic")
@@ -529,7 +533,7 @@ func (s *Session) readLoop(conn *websocket.Conn) {
 				s.connErr = err
 			}
 		}
-		s.stopConn()
+		s.stopConn(connDone)
 	}()
 
 	for {

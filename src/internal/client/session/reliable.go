@@ -107,7 +107,8 @@ func (s *Session) getReliable() ([]byte, error) {
 	if !ok {
 		return nil, ErrConnectionLost
 	}
-	if !s.beginRequest(mark, wsfsprotocol.CmdGetReliableResponse) {
+	connDone, ok := s.beginRequest(mark, wsfsprotocol.CmdGetReliableResponse)
+	if !ok {
 		s.releaseClientMark(mark)
 		return nil, ErrConnectionLost
 	}
@@ -117,7 +118,7 @@ func (s *Session) getReliable() ([]byte, error) {
 		s.releaseClientMark(mark)
 		return nil, ErrConnectionLost
 	}
-	rsp, err := s.waitResponse(mark)
+	rsp, err := s.waitResponse(mark, connDone)
 	if err != nil {
 		s.releaseClientMark(mark)
 		return nil, err
@@ -144,7 +145,8 @@ func (s *Session) advanceReliable(target uint32) error {
 	if !ok {
 		return ErrConnectionLost
 	}
-	if !s.beginRequest(mark, wsfsprotocol.CmdAdvanceReliableCursor) {
+	connDone, ok := s.beginRequest(mark, wsfsprotocol.CmdAdvanceReliableCursor)
+	if !ok {
 		s.releaseClientMark(mark)
 		return ErrConnectionLost
 	}
@@ -154,7 +156,7 @@ func (s *Session) advanceReliable(target uint32) error {
 		s.releaseClientMark(mark)
 		return ErrConnectionLost
 	}
-	rsp, err := s.waitResponse(mark)
+	rsp, err := s.waitResponse(mark, connDone)
 	if err != nil {
 		s.releaseClientMark(mark)
 		return err
@@ -281,7 +283,7 @@ func (s *Session) retryNotSent(epoch uint32) {
 // sendReliable writes one reliable request frame. It reports false when the
 // connection is gone.
 func (s *Session) sendReliable(w *relWaiter) bool {
-	if !s.beginUserRequest(w.mark, w.cmd) {
+	if _, ok := s.beginUserRequest(w.mark, w.cmd); !ok {
 		return false
 	}
 	err := w.write()
@@ -306,16 +308,14 @@ func (s *Session) reliableCmd(cmd uint8, write func() error) (payload []byte, co
 		result:    make(chan relResult, 1),
 	}
 
-	s.relMu.Lock()
 	mark, ok := s.newClientMark()
-	if ok {
-		w.mark = mark
-		s.relWaiters[mark] = w
-	}
-	s.relMu.Unlock()
 	if !ok {
 		return nil, wsfsprotocol.ErrorIO
 	}
+	w.mark = mark
+	s.relMu.Lock()
+	s.relWaiters[mark] = w
+	s.relMu.Unlock()
 	defer func() {
 		s.relMu.Lock()
 		delete(s.relWaiters, mark)
