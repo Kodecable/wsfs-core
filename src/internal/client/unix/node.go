@@ -649,6 +649,18 @@ func (n *fsNode) CopyFileRange(_ context.Context, fhIn fusefs.FileHandle, offIn 
 	wipeDataCache(&n.dataCache)
 	n.invalidateAttr()
 	copyed, code := n.fsdata.session.CmdCopyFileRange(fhIn.(uint32), fhOut.(uint32), offIn, offOut, len)
+
+	// A copy that reached the destination changes its attributes and data. The
+	// kernel drops its own page cache for the copied range, but this mount also
+	// caches attributes and directory entries for --struct-timeout, so they are
+	// refreshed here like for any other local mutation.
+	if copyed > 0 && out != nil {
+		if dest, ok := out.Operations().(*fsNode); ok {
+			wipeDataCache(&dest.dataCache)
+			dest.invalidateAttr()
+		}
+	}
+
 	return uint32(copyed), errnoFromCode(code)
 }
 

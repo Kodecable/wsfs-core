@@ -674,7 +674,10 @@ func (s *session) cmdCopyFileRange(clientMark uint8, req wsfsprotocol.CmdCopyFil
 	off2i := int64(req.DstOffset)
 	writed, err := copyfilerange.CopyFileRange(int(sfd1), &off1i, int(sfd2), &off2i, int(req.Size), 0)
 
-	if err != nil {
+	// A copy that made progress before an error is a short copy, not a failed
+	// one: the client reports the count and the next request repeats the
+	// failing operation, so the error surfaces there.
+	if err != nil && writed == 0 {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 	} else {
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
