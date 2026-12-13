@@ -4,7 +4,7 @@ go 1.26.0
 
 // This is downstream fork carrying invasive optimizations specifically only
 // for wsfs-core. See it's readme and git log.
-replace github.com/coder/websocket => github.com/Kodecable/wsfs-core-coder-websocket v1.8.15-wsfs.1
+replace github.com/coder/websocket => github.com/Kodecable/wsfs-core-coder-websocket v1.8.16-wsfs.1
 
 require (
 	github.com/coreos/go-systemd/v22 v22.7.0

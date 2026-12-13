@@ -9,8 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"syscall"
+	"time"
+	"wsfs-core/internal/client/session"
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/share/wsfsprotocol/lockstate"
 	"wsfs-core/internal/share/wsfsunixconv"
@@ -34,9 +35,9 @@ type fsNode struct {
 	fusefs.Inode
 
 	fsdata    *fileSystem
-	dirCache  atomic.Pointer[dirCache]
-	dataCache atomic.Pointer[dataCache]
-	attrCache atomic.Pointer[attrCache]
+	dirCache  cache[[]session.DirItem]
+	dataCache cache[[]byte]
+	attrCache cache[wsfsprotocol.FileInfo]
 
 	// Record lock bookkeeping. The server owns the locks; the mount keeps the
 	// ranges only to fill in F_GETLK owner PIDs and to release the owners of a
@@ -44,25 +45,17 @@ type fsNode struct {
 	lockMu     sync.Mutex
 	tracker    *lockstate.Tracker
 	ownersByFD map[uint32]map[uint64]struct{}
-
-	// attrGen guards the attribute cache against replies that were in flight
-	// while the file changed.
-	attrGen atomic.Uint64
 }
 
-// invalidateAttr bumps the attribute generation and drops the cached
-// attributes. A Getattr reply that overlaps the mutation is then neither
-// stored nor served afterwards.
 func (n *fsNode) invalidateAttr() {
-	n.attrGen.Add(1)
-	wipeAttrCache(&n.attrCache)
+	n.attrCache.invalidate()
 	// The parent's directory cache holds the attributes and the existence
 	// results captured by the last listing. A lookup served from it after a
 	// local mutation would hand the kernel the state from before the mutation
 	// (or a negative result for a file that now exists), so drop it as well.
 	if _, parent := n.Parent(); parent != nil {
 		if parentNode, ok := parent.Operations().(*fsNode); ok {
-			wipeDirCache(&parentNode.dirCache)
+			parentNode.dirCache.invalidate()
 		}
 	}
 }
@@ -221,17 +214,26 @@ func (n *fsNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 	p := filepath.Join(n.path(), name)
 
 	var fi wsfsprotocol.FileInfo
-	item, timeoutDelta, ok := lookupDirCache(&n.dirCache, name)
-	if ok {
-		//log.Debug().Str("Path", p).Msg("Lookup cached entry")
-		out.SetAttrTimeout(timeoutDelta)
-		out.SetEntryTimeout(timeoutDelta)
-		if item == nil {
-			return nil, syscall.ENOENT
+	var item *session.DirItem
+	parent := n.dirCache.load()
+	if parent != nil {
+		item = lookupDirItem(parent.value, name)
+		if item != nil {
+			item.WaitPrefetch()
 		}
-		fi = item.FI
-	} else {
-		//log.Debug().Str("Path", p).Msg("Lookup entry")
+		// Waiting may cross a local mutation or the snapshot deadline.
+		if ttl := time.Until(parent.expireAt); ttl > 0 && n.dirCache.ptr.Load() == parent {
+			out.SetAttrTimeout(ttl)
+			out.SetEntryTimeout(ttl)
+			if item == nil {
+				return nil, syscall.ENOENT
+			}
+			fi = item.FI
+		} else {
+			item = nil
+		}
+	}
+	if item == nil {
 		var code uint8
 		fi, code = n.fsdata.session.CmdGetAttr(p)
 		if code != wsfsprotocol.ErrorOK {
@@ -242,14 +244,12 @@ func (n *fsNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 
 	node := n.fsdata.NewNode()
 	childNode := node.(*fsNode)
-	if ok && item != nil {
-		// Wait for prefetch data from CmdReadDirPlus background goroutine
-		item.WaitPrefetch()
+	if item != nil {
 		if item.Child != nil {
-			subDirCache(&childNode.dirCache, item.Child, &n.dirCache)
+			childNode.dirCache.seed(item.Child, parent.expireAt)
 		} else if item.Data != nil {
-			subDataCache(&childNode.dataCache, item.Data, &n.dirCache)
-			subAttrCache(&childNode.attrCache, fi, childNode.attrGen.Load(), &n.dirCache)
+			childNode.dataCache.seed(item.Data, parent.expireAt)
+			childNode.attrCache.seed(fi, parent.expireAt)
 		}
 	}
 
@@ -264,8 +264,8 @@ func (n *fsNode) Lookup(ctx context.Context, name string, out *fuse.EntryOut) (*
 var _ = (fusefs.NodeMkdirer)((*fsNode)(nil))
 
 func (n *fsNode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.EntryOut) (*fusefs.Inode, syscall.Errno) {
-	wipeDirCache(&n.dirCache)
 	code := n.fsdata.session.CmdMkdir(filepath.Join(n.path(), name), mode)
+	n.dirCache.invalidate()
 	if code != wsfsprotocol.ErrorOK {
 		return nil, errnoFromCode(code)
 	}
@@ -276,16 +276,16 @@ func (n *fsNode) Mkdir(ctx context.Context, name string, mode uint32, out *fuse.
 var _ = (fusefs.NodeRmdirer)((*fsNode)(nil))
 
 func (n *fsNode) Rmdir(_ context.Context, name string) syscall.Errno {
-	wipeDirCache(&n.dirCache)
 	code := n.fsdata.session.CmdRmDir(filepath.Join(n.path(), name))
+	n.dirCache.invalidate()
 	return errnoFromCode(code)
 }
 
 var _ = (fusefs.NodeUnlinker)((*fsNode)(nil))
 
 func (n *fsNode) Unlink(_ context.Context, name string) syscall.Errno {
-	wipeDirCache(&n.dirCache)
 	code := n.fsdata.session.CmdRemove(filepath.Join(n.path(), name))
+	n.dirCache.invalidate()
 	logCommandFailure("unlink", code)
 	return errnoFromCode(code)
 }
@@ -293,7 +293,6 @@ func (n *fsNode) Unlink(_ context.Context, name string) syscall.Errno {
 var _ = (fusefs.NodeRenamer)((*fsNode)(nil))
 
 func (n *fsNode) Rename(_ context.Context, name string, newParent fusefs.InodeEmbedder, newName string, flags uint32) syscall.Errno {
-	wipeDirCache(&n.dirCache)
 	p1 := filepath.Join(n.path(), name)
 	p2 := filepath.Join("/"+newParent.EmbeddedInode().Path(nil), newName)
 
@@ -309,6 +308,10 @@ func (n *fsNode) Rename(_ context.Context, name string, newParent fusefs.InodeEm
 	}
 
 	code := n.fsdata.session.CmdRename(p1, p2, wsfsFlags)
+	n.dirCache.invalidate()
+	if dest, ok := newParent.(*fsNode); ok && dest != n {
+		dest.dirCache.invalidate()
+	}
 	logCommandFailure("rename", code)
 	return errnoFromCode(code)
 }
@@ -355,7 +358,6 @@ var _ = (fusefs.NodeCreater)((*fsNode)(nil))
 
 func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uint32, out *fuse.EntryOut) (inode *fusefs.Inode, fh fusefs.FileHandle, fuseFlags uint32, errno syscall.Errno) {
 	fuseFlags = n.openFuseFlags()
-	wipeDirCache(&n.dirCache)
 	p := filepath.Join(n.path(), name)
 
 	wsfsFlag, ok := OpenFlagFromSys(int(flags))
@@ -365,6 +367,7 @@ func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uin
 	}
 
 	fd, code := n.fsdata.session.CmdOpen(p, wsfsFlag|wsfsprotocol.O_CREAT, mode)
+	n.dirCache.invalidate()
 	logCommandFailure("create", code)
 	if code != wsfsprotocol.ErrorOK {
 		return nil, nil, 0, errnoFromCode(code)
@@ -382,8 +385,6 @@ func (n *fsNode) Create(ctx context.Context, name string, flags uint32, mode uin
 var _ = (fusefs.NodeSymlinker)((*fsNode)(nil))
 
 func (n *fsNode) Symlink(ctx context.Context, target, name string, out *fuse.EntryOut) (*fusefs.Inode, syscall.Errno) {
-	wipeDirCache(&n.dirCache)
-
 	rel, ok := util.RelPathUnderRoot(n.fsdata.mountpoint, target)
 	if !ok {
 		return nil, syscall.EACCES
@@ -391,6 +392,7 @@ func (n *fsNode) Symlink(ctx context.Context, target, name string, out *fuse.Ent
 
 	p := filepath.Join(n.path(), name)
 	code := n.fsdata.session.CmdSymLink(rel, p)
+	n.dirCache.invalidate()
 	if code != wsfsprotocol.ErrorOK {
 		return nil, errnoFromCode(code)
 	}
@@ -421,12 +423,12 @@ var _ = (fusefs.NodeOpener)((*fsNode)(nil))
 func (n *fsNode) Open(_ context.Context, flags uint32) (fh fusefs.FileHandle, fuseFlags uint32, errno syscall.Errno) {
 	fuseFlags = n.openFuseFlags()
 	if flags == uint32(os.O_RDONLY) {
-		if _, ok := getDataCache(&n.dataCache); ok {
+		if data := n.dataCache.load(); data != nil {
 			// Reads served from the memory cache do not update atime. Only
 			// reads that reach the server let the backing filesystem update
 			// it, which keeps cached reads cheap; modern systems care little
 			// about atime.
-			return nil, fuseFlags, fusefs.OK
+			return data, fuseFlags, fusefs.OK
 		}
 	}
 	//log.Debug().Str("Path", n.path()).Msg("Open")
@@ -461,11 +463,9 @@ func (n *fsNode) Opendir(_ context.Context) syscall.Errno {
 var _ = (fusefs.NodeReaddirer)((*fsNode)(nil))
 
 func (n *fsNode) Readdir(_ context.Context) (fusefs.DirStream, syscall.Errno) {
-	items, ok := getDirCache(&n.dirCache)
-	if ok {
-		// TODO: pass timeout delta to fuse
-		//log.Debug().Str("Path", n.path()).Msg("Read cached dir")
-		return &dirListStream{items: items}, fusefs.OK
+	s, hit := n.dirCache.acquire(n.fsdata.structTimeout)
+	if hit {
+		return &dirListStream{items: s.value}, fusefs.OK
 	}
 
 	path := n.path()
@@ -479,10 +479,11 @@ func (n *fsNode) Readdir(_ context.Context) (fusefs.DirStream, syscall.Errno) {
 	if code != wsfsprotocol.ErrorOK {
 		items, code = n.fsdata.session.CmdReadDir(path)
 		if code != wsfsprotocol.ErrorOK {
+			n.dirCache.discard(s)
 			return nil, errnoFromCode(code)
 		}
 	}
-	saveDirCache(&n.dirCache, items, n.fsdata.structTimeout)
+	n.dirCache.publish(s, items)
 	return &dirListStream{items: items}, fusefs.OK
 }
 
@@ -508,36 +509,48 @@ func (n *fsNode) Getattr(_ context.Context, f fusefs.FileHandle, out *fuse.AttrO
 		}
 	}
 
-	gen := n.attrGen.Load()
-	fi, ok := getAttrCache(&n.attrCache, gen)
-	if ok {
-		attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
-		return fusefs.OK
-	}
-
-	fi, code := n.fsdata.session.CmdGetAttr(p)
+	fi, code := n.pathAttr(p)
 	if code != wsfsprotocol.ErrorOK {
 		logCommandFailure("getattr", code)
 		return errnoFromCode(code)
 	}
 	attrFromFileInfo(p, &out.Attr, &fi, &n.fsdata.fsIds)
-	if n.attrGen.Load() == gen {
-		saveAttrCache(&n.attrCache, fi, gen, n.fsdata.structTimeout)
-	}
-
 	return fusefs.OK
+}
+
+func (n *fsNode) pathAttr(path string) (wsfsprotocol.FileInfo, uint8) {
+	s, hit := n.attrCache.acquire(n.fsdata.structTimeout)
+	if hit {
+		return s.value, wsfsprotocol.ErrorOK
+	}
+	fi, code := n.fsdata.session.CmdGetAttr(path)
+	if code != wsfsprotocol.ErrorOK {
+		n.attrCache.discard(s)
+		return fi, code
+	}
+	n.attrCache.publish(s, fi)
+	return fi, code
 }
 
 var _ = (fusefs.NodeReader)((*fsNode)(nil))
 
 func (n *fsNode) Read(_ context.Context, f fusefs.FileHandle, dest []byte, off int64) (fuse.ReadResult, syscall.Errno) {
-	if f == nil {
-		// See Open: a cache hit does not update atime.
-		data, _ := getDataCache(&n.dataCache)
-		return fuse.ReadResultData(data[off:]), fusefs.OK
+	if data, ok := f.(*snapshot[[]byte]); ok {
+		// Open pins the snapshot even after invalidation or expiry.
+		if off < 0 {
+			return nil, syscall.EINVAL
+		}
+		if off >= int64(len(data.value)) {
+			return fuse.ReadResultData(nil), fusefs.OK
+		}
+		buf := data.value[off:]
+		return fuse.ReadResultData(buf[:min(len(buf), len(dest))]), fusefs.OK
 	}
-
-	readed, code := n.fsdata.session.CmdReadAt(f.(uint32), uint64(off), dest)
+	fd, ok := f.(uint32)
+	if !ok {
+		return nil, syscall.EBADF
+	}
+	readed, code := n.fsdata.session.CmdReadAt(fd, uint64(off), dest)
 	logCommandFailure("read", code)
 	if code != wsfsprotocol.ErrorOK {
 		return nil, errnoFromCode(code)
@@ -549,13 +562,13 @@ func (n *fsNode) Read(_ context.Context, f fusefs.FileHandle, dest []byte, off i
 var _ = (fusefs.NodeWriter)((*fsNode)(nil))
 
 func (n *fsNode) Write(_ context.Context, f fusefs.FileHandle, data []byte, off int64) (written uint32, errno syscall.Errno) {
-	if f == nil {
+	fd, ok := f.(uint32)
+	if !ok {
 		return 0, syscall.EINVAL
 	}
-	wipeDataCache(&n.dataCache)
+	count, code := n.fsdata.session.CmdWriteAt(fd, uint64(off), data)
+	n.dataCache.invalidate()
 	n.invalidateAttr()
-
-	count, code := n.fsdata.session.CmdWriteAt(f.(uint32), uint64(off), data)
 	logCommandFailure("write", code)
 	if code != wsfsprotocol.ErrorOK {
 		return 0, errnoFromCode(code)
@@ -568,7 +581,7 @@ var _ = (fusefs.NodeFlusher)((*fsNode)(nil))
 
 func (n *fsNode) Flush(ctx context.Context, f fusefs.FileHandle) syscall.Errno {
 	n.releaseFlushedOwner(ctx, f)
-	wipeDataCache(&n.dataCache)
+	n.dataCache.invalidate()
 	n.invalidateAttr()
 	return fusefs.OK
 }
@@ -603,7 +616,7 @@ func (n *fsNode) Fsync(_ context.Context, f fusefs.FileHandle, flags uint32) sys
 		return fusefs.OK
 	}
 
-	wipeDataCache(&n.dataCache)
+	n.dataCache.invalidate()
 	n.invalidateAttr()
 
 	code := n.fsdata.session.CmdSync(fd)
@@ -614,7 +627,8 @@ func (n *fsNode) Fsync(_ context.Context, f fusefs.FileHandle, flags uint32) sys
 var _ = (fusefs.NodeLseeker)((*fsNode)(nil))
 
 func (n *fsNode) Lseek(_ context.Context, f fusefs.FileHandle, Off uint64, whence uint32) (uint64, syscall.Errno) {
-	if f == nil {
+	fd, ok := f.(uint32)
+	if !ok {
 		return 0, fusefs.OK
 	}
 
@@ -623,32 +637,34 @@ func (n *fsNode) Lseek(_ context.Context, f fusefs.FileHandle, Off uint64, whenc
 		return 0, syscall.ENOTSUP
 	}
 
-	off, code := n.fsdata.session.CmdSeek(f.(uint32), wsfsWhence, int64(Off))
+	off, code := n.fsdata.session.CmdSeek(fd, wsfsWhence, int64(Off))
 	return off, errnoFromCode(code)
 }
 
 var _ = (fusefs.NodeAllocater)((*fsNode)(nil))
 
 func (n *fsNode) Allocate(_ context.Context, f fusefs.FileHandle, off uint64, size uint64, mode uint32) syscall.Errno {
-	if f == nil {
+	fd, ok := f.(uint32)
+	if !ok {
 		return syscall.EBADF
 	}
-	wipeDataCache(&n.dataCache)
+	code := n.fsdata.session.CmdAllocate(fd, mode, off, size)
+	n.dataCache.invalidate()
 	n.invalidateAttr()
-
-	code := n.fsdata.session.CmdAllocate(f.(uint32), mode, off, size)
 	return errnoFromCode(code)
 }
 
 var _ = (fusefs.NodeCopyFileRanger)((*fsNode)(nil))
 
 func (n *fsNode) CopyFileRange(_ context.Context, fhIn fusefs.FileHandle, offIn uint64, out *fusefs.Inode, fhOut fusefs.FileHandle, offOut uint64, len uint64, flags uint64) (uint32, syscall.Errno) {
-	if flags != 0 || fhIn == nil || fhOut == nil {
+	srcFD, srcOK := fhIn.(uint32)
+	dstFD, dstOK := fhOut.(uint32)
+	if flags != 0 || !srcOK || !dstOK {
 		return 0, syscall.ENOTSUP
 	}
-	wipeDataCache(&n.dataCache)
+	n.dataCache.invalidate()
 	n.invalidateAttr()
-	copyed, code := n.fsdata.session.CmdCopyFileRange(fhIn.(uint32), fhOut.(uint32), offIn, offOut, len)
+	copyed, code := n.fsdata.session.CmdCopyFileRange(srcFD, dstFD, offIn, offOut, len)
 
 	// A copy that reached the destination changes its attributes and data. The
 	// kernel drops its own page cache for the copied range, but this mount also
@@ -656,7 +672,7 @@ func (n *fsNode) CopyFileRange(_ context.Context, fhIn fusefs.FileHandle, offIn 
 	// refreshed here like for any other local mutation.
 	if copyed > 0 && out != nil {
 		if dest, ok := out.Operations().(*fsNode); ok {
-			wipeDataCache(&dest.dataCache)
+			dest.dataCache.invalidate()
 			dest.invalidateAttr()
 		}
 	}
@@ -747,7 +763,7 @@ func (n *fsNode) Setattr(ctx context.Context, f fusefs.FileHandle, in *fuse.SetA
 	if code != wsfsprotocol.ErrorOK {
 		return errnoFromCode(code)
 	}
-	wipeDataCache(&n.dataCache)
+	n.dataCache.invalidate()
 	n.invalidateAttr()
 	// Report the new attributes back to the kernel; the bridge does not
 	// request them on its own.

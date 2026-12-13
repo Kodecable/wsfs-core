@@ -5,128 +5,75 @@ package unix
 import (
 	"sync/atomic"
 	"time"
-	"wsfs-core/internal/client/session"
-	"wsfs-core/internal/share/wsfsprotocol"
 )
 
-type dirCache struct {
-	items    []session.DirItem
+// Each miss installs a unique snapshot before starting its RPC. Only that
+// caller writes value, and readers must observe ready before reading it.
+// Invalidation and newer requests detach the snapshot. Its owner can never
+// put it back, even if it completes last.
+type snapshot[T any] struct {
+	ready    atomic.Bool
 	expireAt time.Time
+	value    T
 }
 
-type dataCache struct {
-	data     []byte
-	expireAt time.Time
+type cache[T any] struct {
+	ptr atomic.Pointer[snapshot[T]]
 }
 
-type attrCache struct {
-	attr     wsfsprotocol.FileInfo
-	gen      uint64
-	expireAt time.Time
+func (s *snapshot[T]) valid() bool {
+	return s != nil && s.ready.Load() && time.Now().Before(s.expireAt)
 }
 
-func subDirCache(pointer *atomic.Pointer[dirCache], items []session.DirItem, father *atomic.Pointer[dirCache]) {
-	pointer.Store(&dirCache{items: items, expireAt: father.Load().expireAt})
-}
-
-func subDataCache(pointer *atomic.Pointer[dataCache], data []byte, father *atomic.Pointer[dirCache]) {
-	pointer.Store(&dataCache{data: data, expireAt: father.Load().expireAt})
-}
-
-func subAttrCache(pointer *atomic.Pointer[attrCache], attr wsfsprotocol.FileInfo, gen uint64, father *atomic.Pointer[dirCache]) {
-	pointer.Store(&attrCache{attr: attr, gen: gen, expireAt: father.Load().expireAt})
-}
-
-func saveDirCache(pointer *atomic.Pointer[dirCache], items []session.DirItem, expire time.Duration) {
-	pointer.Store(&dirCache{items: items, expireAt: time.Now().Add(expire)})
-}
-
-func saveAttrCache(pointer *atomic.Pointer[attrCache], attr wsfsprotocol.FileInfo, gen uint64, expire time.Duration) {
-	pointer.Store(&attrCache{attr: attr, gen: gen, expireAt: time.Now().Add(expire)})
-}
-
-// if ok is false, cache is expired
-// if not found, return empty(invaild) DirItem which have a empty name
-// lookupDirCache returns a pointer to the DirItem in the cache so that
-// callers can wait on childReady and observe Child mutations performed
-// by the background goroutine in CmdReadDirPlus.
-func lookupDirCache(pointer *atomic.Pointer[dirCache], name string) (fi *session.DirItem, delta time.Duration, ok bool) {
-	cache := pointer.Load()
-	if cache == nil || cache.items == nil {
-		return nil, zeroTimeDuration, false
+func (c *cache[T]) load() *snapshot[T] {
+	if s := c.ptr.Load(); s.valid() {
+		return s
 	}
+	return nil
+}
 
-	delta = time.Until(cache.expireAt)
-	if delta < 0 {
-		pointer.Store(nil)
-		return nil, zeroTimeDuration, false
+// acquire returns a hit or a private fill token. Concurrent misses do not
+// wait for one another. The last successful registration owns the cache.
+// A zero timeout bypasses both the cache and the allocation.
+func (c *cache[T]) acquire(ttl time.Duration) (*snapshot[T], bool) {
+	if ttl <= 0 {
+		return nil, false
 	}
-
-	for i := range cache.items {
-		if cache.items[i].Name == name {
-			return &cache.items[i], delta, true
+	var pending *snapshot[T]
+	for {
+		prev := c.ptr.Load()
+		if prev.valid() {
+			return prev, true
+		}
+		if pending == nil {
+			pending = &snapshot[T]{expireAt: time.Now().Add(ttl)}
+		}
+		if c.ptr.CompareAndSwap(prev, pending) {
+			return pending, false
 		}
 	}
-	return nil, delta, true
 }
 
-func getDirCache(pointer *atomic.Pointer[dirCache]) ([]session.DirItem, bool) {
-	cache := pointer.Load()
-	if cache == nil || cache.items == nil {
-		return nil, false
+func (c *cache[T]) publish(s *snapshot[T], value T) {
+	if s != nil && c.ptr.Load() == s {
+		s.value = value
+		s.ready.Store(true)
 	}
-	if cache.expireAt.Before(time.Now()) {
-		pointer.Store(nil)
-		return nil, false
-	}
-	return cache.items, true
 }
 
-// return data even if expire
-func getDataCache(pointer *atomic.Pointer[dataCache]) ([]byte, bool) {
-	cache := pointer.Load()
-	if cache == nil || cache.data == nil {
-		return nil, false
+func (c *cache[T]) discard(s *snapshot[T]) {
+	if s != nil {
+		c.ptr.CompareAndSwap(s, nil)
 	}
-	if cache.expireAt.Before(time.Now()) {
-		return cache.data, false
-	}
-	return cache.data, true
 }
 
-// getAttrCache returns the cached attributes only when they belong to the
-// current attribute generation. A caching mutation bumps the generation, so a
-// reply that was in flight while the file changed can never be served: the
-// kernel applies the size of a Getattr reply to i_size, and a stale smaller
-// size would truncate the file as seen by readers.
-func getAttrCache(pointer *atomic.Pointer[attrCache], gen uint64) (wsfsprotocol.FileInfo, bool) {
-	cache := pointer.Load()
-	if cache == nil {
-		return wsfsprotocol.FileInfo{}, false
-	}
-	if cache.expireAt.Before(time.Now()) {
-		pointer.Store(nil)
-		return wsfsprotocol.FileInfo{}, false
-	}
-	if cache.gen != gen {
-		return wsfsprotocol.FileInfo{}, false
-	}
-	return cache.attr, true
+func (c *cache[T]) invalidate() {
+	c.ptr.Store(nil)
 }
 
-func wipeDirCache(pointer *atomic.Pointer[dirCache]) {
-	pointer.Store(nil)
-}
-
-// not remove data, someone may still opend it.
-func wipeDataCache(pointer *atomic.Pointer[dataCache]) {
-	p := pointer.Load()
-	if p == nil {
-		return
-	}
-	pointer.Store(&dataCache{data: p.data, expireAt: time.Now()})
-}
-
-func wipeAttrCache(pointer *atomic.Pointer[attrCache]) {
-	pointer.Store(nil)
+// seed initializes an unpublished child node from its parent's snapshot.
+func (c *cache[T]) seed(value T, expireAt time.Time) {
+	s := &snapshot[T]{value: value, expireAt: expireAt}
+	s.ready.Store(true)
+	c.ptr.Store(s)
 }

@@ -4,14 +4,22 @@ package unix
 
 import (
 	"syscall"
-	"time"
 	"wsfs-core/internal/client/session"
 
 	fusefs "github.com/hanwen/go-fuse/v3/fs"
 	"github.com/hanwen/go-fuse/v3/fuse"
 )
 
-const zeroTimeDuration = time.Duration(0)
+// The prefetch goroutine updates Child in place. Keep a pointer to the
+// original entry and wait for it before reading the prefetch result.
+func lookupDirItem(items []session.DirItem, name string) *session.DirItem {
+	for i := range items {
+		if items[i].Name == name {
+			return &items[i]
+		}
+	}
+	return nil
+}
 
 var _ = (fusefs.DirStream)((*dirListStream)(nil))
 
