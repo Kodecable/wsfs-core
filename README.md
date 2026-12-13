@@ -1,12 +1,12 @@
 # WSFS-Core
 
-**Warning:** This project is currently **WIP** and may contain numerous **bugs**.
+**Warning:** This project is under active development, and no compatibility is guaranteed between versions.
 
-WSFS-Core is an implementation of WSFS designed to provide a lightweight, nearly complete remote-mounting experience.
+WSFS-Core is an implementation of WSFS designed to provide a lightweight, nearly complete remote filesystem over WebSocket.
 
-Written in pure Go, WSFS-Core can serve WSFS on almost all Go-supported operating systems and architectures. It can also mount WSFS on Windows, Linux (including Android) and Darwin. (Currently, it is recommended to run WSFS-Core on Linux.)
+Written in pure Go, WSFS-Core can serve WSFS on almost all Go-supported operating systems and architectures. It can also mount WSFS on Windows, Linux (including Android) and Darwin. WSFS-Core can also serve a limited WebDAV and a simple WebUI when serving WSFS.
 
-WSFS-Core can also serve a limited WebDAV and a simple WebUI when serving WSFS.
+Currently, the Linux implementation of WSFS-Core already has some test coverage and a small number of actual deployment applications. We currently recommend deployment only on Linux.
 
 ## Quick Start
 
