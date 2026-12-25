@@ -4,6 +4,7 @@ type User struct {
 	Name     string
 	Password []byte
 
-	ReadOnly bool
-	Storage  *Storage
+	ReadOnly    bool
+	Storage     *Storage
+	MaxSessions int
 }

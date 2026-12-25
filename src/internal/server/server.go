@@ -44,6 +44,11 @@ func NewServer(c config.Server, wsfsRegistry *wsfs.SessionRegistry) (s *Server, 
 		serverHeader: c.ServerHeader,
 	}
 
+	if c.WSFS.MaxSessions < 0 {
+		err = errors.New("wsfs max sessions can not be negative")
+		return
+	}
+
 	s.users, s.anonymous, err = storage.NewUsers(c, anonymousUsername)
 	if err != nil {
 		return

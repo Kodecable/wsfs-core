@@ -4,10 +4,18 @@ import (
 	"context"
 	"errors"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
+	"time"
 	"wsfs-core/internal/server/config"
 	"wsfs-core/internal/server/listener"
+	"wsfs-core/internal/share/wsfsprotocol"
+
+	"github.com/coder/websocket"
+	"golang.org/x/crypto/bcrypt"
 )
 
 func TestHubReloadKeepsStateWhenServerPreparationFails(t *testing.T) {
@@ -165,6 +173,134 @@ func TestHubReloadReusesStartupRegistry(t *testing.T) {
 	if got := hub.inst.Load().server; got == previousServer {
 		t.Fatal("reload did not replace the active server")
 	}
+}
+
+func TestNewServerRejectsNegativeWSFSMaxSessions(t *testing.T) {
+	_, err := NewServer(config.Server{
+		WSFS: config.WSFS{
+			Enable:      true,
+			MaxSessions: -1,
+		},
+	}, nil)
+	if err == nil {
+		t.Fatal("expected error for negative WSFS.MaxSessions")
+	}
+}
+
+func TestHubReloadUserMaxSessionsAndAnonymousSharedQuota(t *testing.T) {
+	dir := t.TempDir()
+	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatalf("hash password: %v", err)
+	}
+
+	intPtr := func(v int) *int { return &v }
+	makeConf := func(aliceLimit *int, anonLimit *int) config.Server {
+		return config.Server{
+			Listener: config.Listener{
+				Network: listener.SystemdSocketNetwork,
+				Address: "test",
+			},
+			WSFS: config.WSFS{
+				Enable:                 true,
+				MaxSessions:            10,
+				DefaultUserMaxSessions: 1,
+			},
+			Storages: []config.Storage{
+				{Id: "main", Path: dir},
+			},
+			Users: []config.User{
+				{Name: "alice", SecretHash: string(hash), Storage: "main", MaxSessions: aliceLimit},
+			},
+			Anonymous: config.AnonymousUser{
+				Enable:      true,
+				ReadOnly:    false,
+				Storage:     "main",
+				MaxSessions: anonLimit,
+			},
+		}
+	}
+
+	hub, err := NewHub()
+	if err != nil {
+		t.Fatalf("new hub: %v", err)
+	}
+	controller := newUnstartedTestController(t, hub)
+	if _, err := hub.startServing(makeConf(nil, intPtr(1)), controller, testTarget()); err != nil {
+		t.Fatalf("start serving: %v", err)
+	}
+	t.Cleanup(hub.wsfsRegistry.Load().Stop)
+
+	srv := httptest.NewServer(hub)
+	t.Cleanup(srv.Close)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+
+	dial := func(username, password string) (*websocket.Conn, *http.Response, error) {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		hdr := http.Header{}
+		if username != "" {
+			req, _ := http.NewRequest(http.MethodGet, srv.URL, nil)
+			req.SetBasicAuth(username, password)
+			hdr.Set("Authorization", req.Header.Get("Authorization"))
+		}
+		return websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+			HTTPHeader:   hdr,
+			Subprotocols: []string{wsfsprotocol.WSSubprotocol},
+		})
+	}
+
+	// Anonymous users share the single "<anonymous>" quota (1).
+	anonConn1, _, err := dial("", "")
+	if err != nil {
+		t.Fatalf("anonymous dial #1: %v", err)
+	}
+	t.Cleanup(func() { _ = anonConn1.CloseNow() })
+
+	if c, rsp, err := dial("", ""); err == nil {
+		_ = c.CloseNow()
+		t.Fatal("anonymous dial #2 unexpectedly succeeded")
+	} else if rsp == nil || rsp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("anonymous dial #2 status = %v (err=%v), want 429", rsp, err)
+	}
+
+	// Alice inherits DefaultUserMaxSessions = 1.
+	aliceConn1, _, err := dial("alice", "secret")
+	if err != nil {
+		t.Fatalf("alice dial #1: %v", err)
+	}
+	t.Cleanup(func() { _ = aliceConn1.CloseNow() })
+
+	if c, rsp, err := dial("alice", "secret"); err == nil {
+		_ = c.CloseNow()
+		t.Fatal("alice dial #2 before reload unexpectedly succeeded")
+	} else if rsp == nil || rsp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("alice dial #2 before reload status = %v (err=%v), want 429", rsp, err)
+	}
+
+	// Reload raising alice's per-user override to 2; existing session #1 must
+	// still be counted, so #2 succeeds and #3 hits 429.
+	hub.GetConfig = func() (config.Server, error) {
+		return makeConf(intPtr(2), intPtr(1)), nil
+	}
+	runHubReload(t, hub)
+
+	aliceConn2, _, err := dial("alice", "secret")
+	if err != nil {
+		t.Fatalf("alice dial #2 after reload: %v", err)
+	}
+	t.Cleanup(func() { _ = aliceConn2.CloseNow() })
+
+	if c, rsp, err := dial("alice", "secret"); err == nil {
+		_ = c.CloseNow()
+		t.Fatal("alice dial #3 after reload unexpectedly succeeded")
+	} else if rsp == nil || rsp.StatusCode != http.StatusTooManyRequests {
+		t.Fatalf("alice dial #3 after reload status = %v (err=%v), want 429", rsp, err)
+	}
+
+	_ = anonConn1.Close(websocket.StatusNormalClosure, "done")
+	_ = aliceConn1.Close(websocket.StatusNormalClosure, "done")
+	_ = aliceConn2.Close(websocket.StatusNormalClosure, "done")
 }
 
 func testTarget() listener.Target {

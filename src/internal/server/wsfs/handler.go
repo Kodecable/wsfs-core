@@ -83,35 +83,46 @@ func headerContainsToken(header http.Header, key, want string) bool {
 
 func (h *Handler) ServeHTTP(rsp http.ResponseWriter, req *http.Request, user *storage.User) {
 	id := req.Header.Get("X-Wsfs-Resume")
+	created := false
+	var session *session
 	if id == "" {
 		var err error
-		id, err = h.registry.newSession(user.Name, user.Storage, h.fsIds, h.featureOpts)
+		id, session, err = h.registry.newSession(user.Name, user.MaxSessions, user.Storage, h.fsIds, h.featureOpts)
 		if err != nil {
+			if errors.Is(err, ErrGlobalSessionLimitReached) || errors.Is(err, ErrUserSessionLimitReached) {
+				log.Warn().Err(err).Str("From", req.RemoteAddr).Str("User", user.Name).Msg("Session rejected")
+				rsp.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
 			log.Error().Err(err).Msg("Generate session id failed")
 			rsp.WriteHeader(http.StatusInternalServerError)
 			return
 		}
-	}
-
-	session := h.registry.getSession(id)
-	if session == nil {
-		rsp.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	if session.Username != user.Name {
-		// lie as session not found
-		rsp.WriteHeader(http.StatusBadRequest)
-		return
-	}
-	if !session.Lock.TryLock() {
-		rsp.WriteHeader(http.StatusPreconditionFailed)
-		return
+		created = true
+	} else {
+		session = h.registry.getSession(id)
+		if session == nil {
+			rsp.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if session.Username != user.Name {
+			// lie as session not found
+			rsp.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		if !session.Lock.TryLock() {
+			rsp.WriteHeader(http.StatusPreconditionFailed)
+			return
+		}
 	}
 
 	// in case of panic
 	var succeeded = false
 	defer func() {
 		if !succeeded {
+			if created {
+				h.registry.delSession(id)
+			}
 			session.Lock.Unlock()
 		}
 	}()

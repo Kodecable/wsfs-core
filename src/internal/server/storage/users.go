@@ -10,6 +10,11 @@ import (
 type Users map[string]*User
 
 func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonymous *User, err error) {
+	if conf.WSFS.DefaultUserMaxSessions < 0 {
+		err = fmt.Errorf("default user max sessions can not be negative")
+		return
+	}
+
 	users = Users{}
 
 	storages := map[string]*Storage{}
@@ -47,11 +52,21 @@ func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonym
 			return
 		}
 
+		maxSessions := conf.WSFS.DefaultUserMaxSessions
+		if us.MaxSessions != nil {
+			if *us.MaxSessions < 0 {
+				err = fmt.Errorf("user %q max sessions can not be negative", us.Name)
+				return
+			}
+			maxSessions = *us.MaxSessions
+		}
+
 		users[us.Name] = &User{
-			Name:     us.Name,
-			Password: []byte(us.SecretHash),
-			Storage:  storages[us.Storage],
-			ReadOnly: us.ReadOnly,
+			Name:        us.Name,
+			Password:    []byte(us.SecretHash),
+			Storage:     storages[us.Storage],
+			ReadOnly:    us.ReadOnly,
+			MaxSessions: maxSessions,
 		}
 
 		if storagesReadOnly[us.Storage] {
@@ -64,10 +79,20 @@ func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonym
 			err = fmt.Errorf("anonymous user referenced a storage that does not exist")
 			return
 		}
+		maxSessions := conf.WSFS.DefaultUserMaxSessions
+		if conf.Anonymous.MaxSessions != nil {
+			if *conf.Anonymous.MaxSessions < 0 {
+				err = fmt.Errorf("anonymous user max sessions can not be negative")
+				return
+			}
+			maxSessions = *conf.Anonymous.MaxSessions
+		}
+
 		anonymous = &User{
-			Name:     "<anonymous>", // a hint for debugger or log
-			ReadOnly: conf.Anonymous.ReadOnly,
-			Storage:  storages[conf.Anonymous.Storage],
+			Name:        "<anonymous>", // a hint for debugger or log
+			ReadOnly:    conf.Anonymous.ReadOnly,
+			Storage:     storages[conf.Anonymous.Storage],
+			MaxSessions: maxSessions,
 		}
 
 		if storagesReadOnly[conf.Anonymous.Storage] {

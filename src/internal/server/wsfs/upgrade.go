@@ -16,6 +16,7 @@ func (h *Handler) upgrade(rsp http.ResponseWriter, req *http.Request, resumeId s
 		return nil, err
 	}
 	if conn.Subprotocol() != wsfsprotocol.WSSubprotocol {
+		_ = conn.Close(websocket.StatusProtocolError, "bad subprotocol")
 		return nil, ErrBadSubprotocol
 	}
 	return conn, nil

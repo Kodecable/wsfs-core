@@ -115,6 +115,15 @@ WSFS does not use an inode model, and does not support the hard-link count (`st_
 
 WSFS natively supports Linux-style extended attributes (xattrs), but the server filters xattr operations by key prefix. By default, no prefixes are allowed, so all xattrs are blocked. Blocked xattrs are omitted from list results, and operations targeting blocked keys are rejected.
 
+#### Session Limits
+
+WSFS session counts can be bounded globally via `WSFS.MaxSessions` and per user via `WSFS.DefaultUserMaxSessions`, with optional per-user overrides via `Users[].MaxSessions` and `Anonymous.MaxSessions` (`0` means unlimited).
+
+- Both active and hibernated sessions count toward the limits.
+- When a limit is reached, new session handshakes are rejected with HTTP status `429 Too Many Requests`.
+- Resuming an existing session (`X-Wsfs-Resume`) does not create a new session and is not blocked by the limits.
+- Lowering limits on reload does not close existing sessions; it only prevents creating new sessions until counts drop below the new limits.
+
 ## Client
 
 ### Mount

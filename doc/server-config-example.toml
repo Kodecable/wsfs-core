@@ -63,6 +63,12 @@ Enable = true
 # Allow xattr names that start with one of these prefixes. Empty prefixes are ignored.
 #AllowedXAttrPrefix = ["user.wsfs_test."]
 
+# Maximum number of WSFS sessions across the server (active + hibernated). 0 means unlimited.
+#MaxSessions = 0
+
+# Default maximum number of WSFS sessions per user. 0 means unlimited.
+#DefaultUserMaxSessions = 0
+
 #[FsIds]
 #Uid = 1000
 #Gid = 1000
@@ -71,6 +77,8 @@ Enable = true
 
 [Anonymous]
 Enable = false
+# Override WSFS.DefaultUserMaxSessions for anonymous access. 0 means unlimited.
+#MaxSessions = 0
 
 [[Storages]]
 Id = "main"
@@ -80,3 +88,5 @@ Path = "/mnt/wsfs"
 Name = "test"
 Storage = "main"
 SecretHash = "$2a$10$pkBmWN2U0W8ddGLQBOfHS.K/G6I6/m5KxVt6l4atyhMcxPKEwFWci" # test
+# Override WSFS.DefaultUserMaxSessions for this user. 0 means unlimited.
+#MaxSessions = 0
