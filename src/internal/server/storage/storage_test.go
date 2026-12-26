@@ -48,3 +48,28 @@ func TestContainsRootStorage(t *testing.T) {
 		t.Fatalf("root storage does not contain %q", child)
 	}
 }
+
+func TestNewStorageFromAbsPath(t *testing.T) {
+	dir := t.TempDir()
+	st, err := NewStorageFromAbsPath(dir + string(filepath.Separator))
+	if err != nil {
+		t.Fatalf("NewStorageFromAbsPath: %v", err)
+	}
+	if st.Path != dir {
+		t.Errorf("Path = %q, want %q", st.Path, dir)
+	}
+	if !st.Contains(filepath.Join(dir, "file")) {
+		t.Errorf("Contains child = false, want true")
+	}
+	if st.Contains(dir + "2") {
+		t.Errorf("Contains sibling prefix = true, want false")
+	}
+
+	root, err := NewStorageFromAbsPath(string(filepath.Separator))
+	if err != nil {
+		t.Fatalf("NewStorageFromAbsPath(root): %v", err)
+	}
+	if !root.Contains(string(filepath.Separator) + "any") {
+		t.Errorf("root storage does not contain child")
+	}
+}

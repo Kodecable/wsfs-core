@@ -24,6 +24,10 @@ var Default = Server{
 		Enable:                    true,
 		InsecureSessionIdMathRand: false,
 	},
+	ProxyAuth: ProxyAuth{
+		Enable:             false,
+		PercentEncodedPath: false,
+	},
 	Anonymous: AnonymousUser{
 		Enable:   false,
 		ReadOnly: true,

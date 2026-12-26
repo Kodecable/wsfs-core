@@ -91,6 +91,20 @@ RealIpHeader = "X-Forwarded-For"
 # Common choices are `X-Forwarded-For` or `X-Real-IP`, depending on your proxy setup.
 ```
 
+#### Proxy Auth
+
+When `[ProxyAuth].Enable` is set to `true`, WSFS-Core delegates authentication and user attribute resolution to a trusted upstream reverse proxy instead of using HTTP Basic authentication.
+
+- `[ProxyAuth]` is mutually exclusive with `[Anonymous].Enable`, `[[Storages]]`, and `[[Users]]`; configuring them together fails server startup/reload.
+- Only expose WSFS-Core to the trusted reverse proxy (for example via a Unix socket or loopback address), and ensure the proxy strips any client-supplied `X-Wsfs-User-*` headers before setting its own.
+- Every request must carry all four headers (each appearing exactly once):
+  - `X-Wsfs-User-Name`: non-empty username without ASCII control characters.
+  - `X-Wsfs-User-Path`: absolute host path to the user's storage root, without `..` segments or NUL bytes. When `[ProxyAuth].PercentEncodedPath` is `true`, the value is percent-decoded (path-style, preserving literal `+`).
+  - `X-Wsfs-User-ReadOnly`: boolean, parsed with Go's [`strconv.ParseBool`](https://pkg.go.dev/strconv#ParseBool).
+  - `X-Wsfs-User-MaxSessions`: non-negative integer (`0` means unlimited).
+- Missing required headers are rejected with `401 Unauthorized` (without `WWW-Authenticate: Basic`). Duplicated or malformed headers are rejected with `400 Bad Request`.
+- Resuming an existing WSFS session (`X-Wsfs-Resume`) checks `X-Wsfs-User-Name` and continues using the storage bound when the session was created.
+
 ### Symlinks
 
 WSFS-Core does not harden its sandbox with chroot, jails or namespaces: it runs with the permissions of the user that starts it, and enforces the storage boundary itself (the rules below). Harden that user through the host's own user system, or put the process in a chroot, jail or container yourself if you need more.

@@ -32,6 +32,7 @@ type Server struct {
 
 	users     storage.Users
 	anonymous *storage.User
+	proxyAuth *config.ProxyAuth
 
 	realIpHeader string
 	serverHeader string
@@ -44,14 +45,28 @@ func NewServer(c config.Server, wsfsRegistry *wsfs.SessionRegistry) (s *Server, 
 		serverHeader: c.ServerHeader,
 	}
 
-	if c.WSFS.MaxSessions < 0 {
-		err = errors.New("wsfs max sessions can not be negative")
+	if err = storage.ValidateMaxSessions(c.WSFS.MaxSessions); err != nil {
+		err = fmt.Errorf("wsfs %w", err)
 		return
 	}
 
-	s.users, s.anonymous, err = storage.NewUsers(c, anonymousUsername)
-	if err != nil {
+	if err = storage.ValidateMaxSessions(c.WSFS.DefaultUserMaxSessions); err != nil {
+		err = fmt.Errorf("default user %w", err)
 		return
+	}
+
+	if c.ProxyAuth.Enable {
+		if len(c.Users) > 0 || c.Anonymous.Enable || len(c.Storages) > 0 {
+			err = errors.New("proxy auth can not be used together with users, anonymous, or storages")
+			return
+		}
+		proxyAuth := c.ProxyAuth
+		s.proxyAuth = &proxyAuth
+	} else {
+		s.users, s.anonymous, err = storage.NewUsers(c, anonymousUsername)
+		if err != nil {
+			return
+		}
 	}
 
 	if c.Webdav.Webui.Enable && !c.Webdav.Enable {
@@ -161,6 +176,10 @@ func (s *Server) writeMethodNotAllow(rsp http.ResponseWriter, allow string) {
 
 // return nil for auth fail
 func (s *Server) tryAuth(rsp http.ResponseWriter, req *http.Request) (user *storage.User) {
+	if s.proxyAuth != nil {
+		return s.tryProxyAuth(rsp, req)
+	}
+
 	var err error
 
 	user, err = httpBasicAuth(s.users, req)
@@ -181,6 +200,21 @@ func (s *Server) tryAuth(rsp http.ResponseWriter, req *http.Request) (user *stor
 		s.ServeError(rsp, req, internalerror.Wrap(err))
 	}
 	return
+}
+
+// return nil for auth fail
+func (s *Server) tryProxyAuth(rsp http.ResponseWriter, req *http.Request) *storage.User {
+	user, err := proxyHeaderAuth(s.proxyAuth, req)
+	if err == nil {
+		return user
+	}
+	log.Warn().Str("From", req.RemoteAddr).Err(err).Msg("Proxy auth failed")
+	if errors.Is(err, ErrProxyAuthMissingHeader) {
+		s.ServeErrorPage(rsp, req, http.StatusUnauthorized, "Unauthorized")
+	} else {
+		s.ServeErrorPage(rsp, req, http.StatusBadRequest, "Bad proxy auth header")
+	}
+	return nil
 }
 
 func rewriteRemoteAddr(req *http.Request, realIpHeader string) {

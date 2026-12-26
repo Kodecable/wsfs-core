@@ -36,11 +36,17 @@ type Listener struct {
 	TLS     TLS
 }
 
+type ProxyAuth struct {
+	Enable             bool
+	PercentEncodedPath bool
+}
+
 type Server struct {
 	filePath     string // internal, path to this config file
 	Listener     Listener
 	Webdav       Webdav
 	WSFS         WSFS
+	ProxyAuth    ProxyAuth
 	Storages     []Storage
 	Anonymous    AnonymousUser
 	Users        []User

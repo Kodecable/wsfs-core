@@ -12,6 +12,7 @@ import (
 	"time"
 	"wsfs-core/internal/server/config"
 	"wsfs-core/internal/server/listener"
+	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/share/wsfsprotocol"
 
 	"github.com/coder/websocket"
@@ -184,6 +185,18 @@ func TestNewServerRejectsNegativeWSFSMaxSessions(t *testing.T) {
 	}, nil)
 	if err == nil {
 		t.Fatal("expected error for negative WSFS.MaxSessions")
+	}
+}
+
+func TestNewServerRejectsNegativeDefaultUserMaxSessions(t *testing.T) {
+	for _, proxyAuth := range []bool{false, true} {
+		_, err := NewServer(config.Server{
+			WSFS:      config.WSFS{DefaultUserMaxSessions: -1},
+			ProxyAuth: config.ProxyAuth{Enable: proxyAuth},
+		}, nil)
+		if !errors.Is(err, storage.ErrNegativeMaxSessions) {
+			t.Errorf("proxyAuth=%v: err = %v, want %v", proxyAuth, err, storage.ErrNegativeMaxSessions)
+		}
 	}
 }
 

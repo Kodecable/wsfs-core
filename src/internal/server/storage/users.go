@@ -9,12 +9,9 @@ import (
 
 type Users map[string]*User
 
+// NewUsers builds users from conf. The caller must have validated
+// conf.WSFS.DefaultUserMaxSessions.
 func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonymous *User, err error) {
-	if conf.WSFS.DefaultUserMaxSessions < 0 {
-		err = fmt.Errorf("default user max sessions can not be negative")
-		return
-	}
-
 	users = Users{}
 
 	storages := map[string]*Storage{}
@@ -42,8 +39,7 @@ func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonym
 			return
 		}
 
-		if us.Name == "" {
-			err = fmt.Errorf("username can not be empty")
+		if err = ValidateUsername(us.Name); err != nil {
 			return
 		}
 
@@ -54,8 +50,8 @@ func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonym
 
 		maxSessions := conf.WSFS.DefaultUserMaxSessions
 		if us.MaxSessions != nil {
-			if *us.MaxSessions < 0 {
-				err = fmt.Errorf("user %q max sessions can not be negative", us.Name)
+			if err = ValidateMaxSessions(*us.MaxSessions); err != nil {
+				err = fmt.Errorf("user %q %w", us.Name, err)
 				return
 			}
 			maxSessions = *us.MaxSessions
@@ -81,8 +77,8 @@ func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonym
 		}
 		maxSessions := conf.WSFS.DefaultUserMaxSessions
 		if conf.Anonymous.MaxSessions != nil {
-			if *conf.Anonymous.MaxSessions < 0 {
-				err = fmt.Errorf("anonymous user max sessions can not be negative")
+			if err = ValidateMaxSessions(*conf.Anonymous.MaxSessions); err != nil {
+				err = fmt.Errorf("anonymous user %w", err)
 				return
 			}
 			maxSessions = *conf.Anonymous.MaxSessions

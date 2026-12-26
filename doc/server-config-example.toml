@@ -75,6 +75,14 @@ Enable = true
 #OtherUid = 65534
 #OtherGid = 65534
 
+[ProxyAuth]
+# Delegate authentication and user attributes to a trusted upstream reverse proxy.
+# Cannot be used together with [Anonymous], [[Storages]], or [[Users]].
+Enable = false
+
+# Set to true if the reverse proxy percent-encodes X-Wsfs-User-Path (RFC 3986 path escaping).
+#PercentEncodedPath = false
+
 [Anonymous]
 Enable = false
 # Override WSFS.DefaultUserMaxSessions for anonymous access. 0 means unlimited.

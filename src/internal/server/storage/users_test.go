@@ -1,6 +1,7 @@
 package storage
 
 import (
+	"errors"
 	"testing"
 	"wsfs-core/internal/server/config"
 )
@@ -70,14 +71,6 @@ func TestNewUsersRejectsNegativeMaxSessions(t *testing.T) {
 		}
 	}
 
-	t.Run("negative default", func(t *testing.T) {
-		c := base()
-		c.WSFS.DefaultUserMaxSessions = -1
-		if _, _, err := NewUsers(c, "anonymous"); err == nil {
-			t.Fatal("expected error for negative DefaultUserMaxSessions")
-		}
-	})
-
 	t.Run("negative user override", func(t *testing.T) {
 		c := base()
 		c.Users[0].MaxSessions = intPtr(-1)
@@ -97,4 +90,21 @@ func TestNewUsersRejectsNegativeMaxSessions(t *testing.T) {
 			t.Fatal("expected error for negative anonymous MaxSessions")
 		}
 	})
+}
+
+func TestNewUsersUsesSharedValidation(t *testing.T) {
+	dir := t.TempDir()
+
+	if _, _, err := NewUsers(config.Server{
+		Storages: []config.Storage{{Id: "main", Path: ""}},
+	}, "anonymous"); !errors.Is(err, ErrEmptyStoragePath) {
+		t.Errorf("empty storage path error = %v, want %v", err, ErrEmptyStoragePath)
+	}
+
+	if _, _, err := NewUsers(config.Server{
+		Storages: []config.Storage{{Id: "main", Path: dir}},
+		Users:    []config.User{{Name: "bad\nname", Storage: "main"}},
+	}, "anonymous"); !errors.Is(err, ErrInvalidUsername) {
+		t.Errorf("control-char username error = %v, want %v", err, ErrInvalidUsername)
+	}
 }
