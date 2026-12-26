@@ -1,12 +1,14 @@
 package webdav
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"wsfs-core/internal/server/config"
 	internalerror "wsfs-core/internal/server/internalError"
 	"wsfs-core/internal/server/storage"
@@ -222,69 +224,125 @@ func (h *Handler) handleDelete(_ http.ResponseWriter, req *http.Request, st *sto
 func (h *Handler) handlePut(_ http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
 	path := st.Path + req.URL.Path
 
+	contentRanges := req.Header.Values("Content-Range")
+	if len(contentRanges) > 1 {
+		return http.StatusBadRequest, nil
+	}
+	if len(contentRanges) == 1 {
+		return h.handlePartialPut(req, path, contentRanges[0])
+	}
+	return h.handleEntirePut(req, path)
+}
+
+func (h *Handler) handleEntirePut(req *http.Request, path string) (status int, err error) {
 	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
 	if err != nil {
 		if os.IsPermission(err) {
 			return http.StatusForbidden, nil
+		} else if os.IsNotExist(err) {
+			return http.StatusConflict, nil
 		} else {
 			// Section 9.7.2 does not define the behavior of 'PUT'ing an
 			// existing directory. In most operating systems the 'OpenFile'
 			// will fail and reach here
-			return http.StatusMethodNotAllowed, nil
+			return noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
 		}
 	}
-	_, copyErr := io.Copy(f, req.Body)
 
+	_, copyErr := io.Copy(f, req.Body)
 	closeErr := f.Close()
-	if copyErr != nil {
-		return http.StatusInternalServerError, copyErr
-	}
-	if closeErr != nil {
-		return http.StatusInternalServerError, closeErr
+	if err = cmp.Or(copyErr, closeErr); err != nil {
+		return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
 	}
 
 	return http.StatusCreated, nil
+}
+
+// follow Apache mod_dav PUT with Content-Range
+func (h *Handler) handlePartialPut(req *http.Request, path, contentRange string) (status int, err error) {
+	off, err := parseContentRange(contentRange)
+	if err != nil {
+		return http.StatusBadRequest, nil
+	}
+
+	created := false
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
+	if err == nil {
+		created = true
+	} else if os.IsExist(err) {
+		f, err = os.OpenFile(path, os.O_WRONLY, 0666)
+	}
+	if err != nil {
+		if os.IsPermission(err) {
+			return http.StatusForbidden, nil
+		} else if os.IsNotExist(err) {
+			return http.StatusConflict, nil
+		} else {
+			return noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
+		}
+	}
+
+	if _, seekErr := f.Seek(off.offset, off.whence); seekErr != nil {
+		_ = f.Close()
+		return noSpaceOrTooLarge(seekErr, http.StatusInternalServerError), seekErr
+	}
+
+	_, copyErr := io.Copy(f, req.Body)
+	closeErr := f.Close()
+	if err = cmp.Or(copyErr, closeErr); err != nil {
+		return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
+	}
+
+	if created {
+		return http.StatusCreated, nil
+	}
+	return http.StatusNoContent, nil
 }
 
 // follow https://sabre.io/dav/http-patch/
 func (h *Handler) handlePatch(_ http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
 	path := st.Path + req.URL.Path
 
-	if req.Header.Get("Content-Type") != "application/x-sabredav-partialupdate" {
+	if !strings.EqualFold(req.Header.Get("Content-Type"), "application/x-sabredav-partialupdate") {
 		return http.StatusUnsupportedMediaType, nil
 	}
 
-	start, end, err := parseRange(req.Header.Get("X-Update-Range"))
+	updateRanges := req.Header.Values("X-Update-Range")
+	if len(updateRanges) != 1 {
+		return http.StatusBadRequest, nil
+	}
+
+	off, err := parseUpdateRange(updateRanges[0])
 	if err != nil {
-		return http.StatusRequestedRangeNotSatisfiable, nil
+		if errors.Is(err, errUnsatisfiedRange) {
+			return http.StatusRequestedRangeNotSatisfiable, nil
+		}
+		return http.StatusBadRequest, nil
 	}
 
 	f, err := os.OpenFile(path, os.O_WRONLY, 0666)
 	if err != nil {
-		// Note: sabre/dav doesn't require return what in this case
-		if os.IsPermission(err) {
+		if os.IsNotExist(err) {
+			return http.StatusNotFound, nil
+		} else if os.IsPermission(err) {
 			return http.StatusForbidden, nil
 		} else {
 			return http.StatusMethodNotAllowed, nil
 		}
 	}
 
-	if end < 0 {
-		f.Seek(0, io.SeekEnd)
-	} else if start < 0 {
-		f.Seek(start, io.SeekEnd)
-	} else {
-		f.Seek(start, io.SeekStart)
+	if _, seekErr := f.Seek(off.offset, off.whence); seekErr != nil {
+		_ = f.Close()
+		if off.whence == io.SeekEnd && off.offset < 0 {
+			return http.StatusRequestedRangeNotSatisfiable, nil
+		}
+		return noSpaceOrTooLarge(seekErr, http.StatusInternalServerError), seekErr
 	}
 
 	_, copyErr := io.Copy(f, req.Body)
-
 	closeErr := f.Close()
-	if copyErr != nil {
-		return http.StatusInternalServerError, copyErr
-	}
-	if closeErr != nil {
-		return http.StatusInternalServerError, closeErr
+	if err = cmp.Or(copyErr, closeErr); err != nil {
+		return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
 	}
 
 	return http.StatusOK, nil
@@ -302,7 +360,7 @@ func (h *Handler) handleMkcol(_ http.ResponseWriter, req *http.Request, st *stor
 		} else if os.IsNotExist(err) {
 			return http.StatusConflict, err
 		}
-		return http.StatusMethodNotAllowed, err
+		return noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
 	}
 	return http.StatusCreated, nil
 }

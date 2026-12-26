@@ -1,6 +1,7 @@
 package webdav
 
 import (
+	"cmp"
 	"errors"
 	"io"
 	"io/fs"
@@ -15,6 +16,15 @@ import (
 const (
 	walkFsBuffer = 16
 )
+
+func noSpaceOrTooLarge(err error, fallbackStatus int) (status int) {
+	if isNoSpace(err) {
+		return http.StatusInsufficientStorage
+	} else if isFileTooLarge(err) {
+		return http.StatusRequestEntityTooLarge
+	}
+	return fallbackStatus
+}
 
 // moveFiles moves files and/or directories from src to dst.
 //
@@ -43,7 +53,7 @@ func moveFiles(src, dst string, overwrite bool) (status int, err error) {
 		return http.StatusPreconditionFailed, os.ErrExist
 	}
 	if err := os.Rename(src, dst); err != nil {
-		return http.StatusForbidden, err
+		return noSpaceOrTooLarge(err, http.StatusForbidden), nil
 	}
 	if created {
 		return http.StatusCreated, nil
@@ -103,7 +113,7 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 
 	if srcStat.IsDir() {
 		if err := os.Mkdir(dst, srcPerm); err != nil {
-			return http.StatusForbidden, err
+			return noSpaceOrTooLarge(err, http.StatusForbidden), err
 		}
 		if depth == infiniteDepth {
 			children, err := srcFile.Readdir(-1)
@@ -128,16 +138,14 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 			if os.IsNotExist(err) {
 				return http.StatusConflict, err
 			}
-			return http.StatusForbidden, err
+			return noSpaceOrTooLarge(err, http.StatusForbidden), err
 
 		}
+
 		_, copyErr := io.Copy(dstFile, srcFile)
 		closeErr := dstFile.Close()
-		if copyErr != nil {
-			return http.StatusInternalServerError, copyErr
-		}
-		if closeErr != nil {
-			return http.StatusInternalServerError, closeErr
+		if err = cmp.Or(copyErr, closeErr); err != nil {
+			return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
 		}
 	}
 

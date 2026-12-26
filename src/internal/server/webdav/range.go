@@ -2,40 +2,108 @@ package webdav
 
 import (
 	"errors"
+	"io"
 	"regexp"
 	"strconv"
+	"strings"
 )
 
-var rangeExp = regexp.MustCompile(`bytes=(-?\d+)(-\d+)?`)
+var (
+	errMalformedRange   = errors.New("malformed range")
+	errUnsatisfiedRange = errors.New("range not satisfiable")
+)
 
-// Parse X-Update-Range header.
-//
-// RETURN:
-//  1. if err is not nil: start and end are invalid
-//  2. if end < 0: append
+type writeOffset struct {
+	offset int64
+	whence int
+}
+
+var updateRangeExp = regexp.MustCompile(`^(?i:bytes=)(?:(\d+)-(\d*)|(-\d+))$`)
+
+// parseUpdateRange parses a SabreDAV X-Update-Range header.
 //
 // REFERS:
 //   - https://sabre.io/dav/http-patch/
-func parseRange(s string) (start, end int64, err error) {
-	if s == "append" {
-		return 0, -1, nil
+func parseUpdateRange(s string) (writeOffset, error) {
+	if strings.EqualFold(s, "append") {
+		return writeOffset{offset: 0, whence: io.SeekEnd}, nil
 	}
 
-	rr := rangeExp.FindAllStringSubmatch(s, -1)
-	if rr == nil || len(rr) != 1 {
-		return 0, 0, errors.New("bad range format")
+	m := updateRangeExp.FindStringSubmatch(s)
+	if m == nil {
+		return writeOffset{}, errMalformedRange
 	}
 
-	if rr[0][2] != "" {
-		var err1, err2 error
-		start, err1 = strconv.ParseInt(rr[0][1], 10, 64)
-		end, err2 = strconv.ParseInt(rr[0][2][1:], 10, 64)
-		if err1 != nil || err2 != nil || start > end || start < 0 {
-			return 0, 0, errors.New("range invalid")
+	if m[1] != "" {
+		start, err := strconv.ParseInt(m[1], 10, 64)
+		if err != nil {
+			return writeOffset{}, errMalformedRange
 		}
-	} else {
-		start, _ = strconv.ParseInt(rr[0][1], 10, 64)
+		if m[2] != "" {
+			end, err := strconv.ParseInt(m[2], 10, 64)
+			if err != nil {
+				return writeOffset{}, errMalformedRange
+			}
+			if start > end {
+				return writeOffset{}, errUnsatisfiedRange
+			}
+		}
+		return writeOffset{offset: start, whence: io.SeekStart}, nil
 	}
 
-	return
+	offset, err := strconv.ParseInt(m[3], 10, 64)
+	if err != nil {
+		return writeOffset{}, errMalformedRange
+	}
+	return writeOffset{offset: offset, whence: io.SeekEnd}, nil
+}
+
+func parseNonNegInt64(s string) (int64, error) {
+	if s == "" {
+		return 0, errMalformedRange
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return 0, errMalformedRange
+		}
+	}
+	return strconv.ParseInt(s, 10, 64)
+}
+
+// parseContentRange parses a Content-Range header for Apache-style Partial PUT.
+//
+// Follows RFC 9110 §14.4 and Apache mod_dav's dav_parse_range:
+//   Content-Range: bytes <first-pos>-<last-pos>/(<complete-length>|*)
+func parseContentRange(s string) (writeOffset, error) {
+	if len(s) < 6 || !strings.EqualFold(s[:6], "bytes ") {
+		return writeOffset{}, errMalformedRange
+	}
+
+	rangePart, totalPart, ok := strings.Cut(s[6:], "/")
+	if !ok || strings.Contains(totalPart, "/") {
+		return writeOffset{}, errMalformedRange
+	}
+
+	startStr, endStr, ok := strings.Cut(rangePart, "-")
+	if !ok {
+		return writeOffset{}, errMalformedRange
+	}
+
+	start, err := parseNonNegInt64(startStr)
+	if err != nil {
+		return writeOffset{}, errMalformedRange
+	}
+	end, err := parseNonNegInt64(endStr)
+	if err != nil || end < start {
+		return writeOffset{}, errMalformedRange
+	}
+
+	if totalPart != "*" {
+		total, err := parseNonNegInt64(totalPart)
+		if err != nil || total <= end {
+			return writeOffset{}, errMalformedRange
+		}
+	}
+
+	return writeOffset{offset: start, whence: io.SeekStart}, nil
 }

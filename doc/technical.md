@@ -8,7 +8,7 @@
 
 This server supports full WebDAV Class 1 without properties and locks. It ignores lock conditions and does not support the `LOCK`/`UNLOCK` methods. It responds with limited properties (`resourcetype`, `getcontenttype`, `getcontentlength`, `displayname`, `getlastmodified`) and ignores the `PROPPATCH` method.
 
-This server supports the `PATCH` method for [sabre/dav partial update](https://sabre.io/dav/http-patch/).
+This server supports the `PATCH` method for [sabre/dav partial update](https://sabre.io/dav/http-patch/), as well as Apache `mod_dav`-style partial `PUT` with a `Content-Range` header. In both partial write modes, the range header determines the write start offset. The server intentionally does not enforce a match between Content-Length and the specified range length.
 
 #### Download Query
 
