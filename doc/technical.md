@@ -121,9 +121,9 @@ A cheap first step is the service unit itself: run the server as a dedicated use
 
 #### Hard Links
 
-Hard-link operations are implemented only on the server side.
+Hard-link creation (`CmdLink`) is implemented only on the server side; mount clients do not create hard links, though they do pass through the backend link count (`st_nlink`) reported by the server.
 
-WSFS does not use an inode model, and does not support the hard-link count (`st_nlink`). Hard links are also a poor fit because the server may span multiple filesystems while the client sees only a single WSFS filesystem. Symbolic links are recommended instead.
+WSFS does not use an inode model, and hard links are a poor fit because the server may span multiple filesystems while the client sees only a single WSFS filesystem. Symbolic links are recommended instead.
 
 #### XAttr Filtering
 

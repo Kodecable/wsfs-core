@@ -66,10 +66,12 @@ ignore the header.
   differently:
   - the server appends `ErrorAccepted` before executing the command and appends
     the result when the command finishes, also while the session is hibernating;
-  - when a connection is lost the server notifies the reliable-response
-    subsystem and waits until every result produced so far has been appended to
-    the ring buffer before the session counts as hibernated; it does not wait
-    for commands that are still executing;
+  - when a connection is lost, before the session counts as hibernated (and can
+    be resumed), the server must ensure that every reliable-response request
+    received on that connection has its `ErrorAccepted` entry appended to the
+    ring buffer, and that no further requests from the lost connection will be
+    accepted or executed; it does not wait for commands that are still
+    executing;
   - the channel, its entries and its cursor survive the reconnect;
   - on resume the client continues with `CmdGetReliableResponse`; a request
     without an `ErrorAccepted` entry was not received and may be sent again.
@@ -196,10 +198,12 @@ command produces no direct response. The server appends instead:
    entries while the payload continues, then the final `ErrorOK` or error code.
 
 The client learns that a request was received because its `ErrorAccepted` entry
-exists. If the connection was lost and the client finds no `ErrorAccepted` entry
-for a request after it has consumed the channel up to `next`, the request was
-never received and may be sent again. Entries are identified by `Seq`, so
-entries that are delivered again after a lost cursor advance are recognizable.
+exists. Because the server appends `ErrorAccepted` for every received request
+before the session becomes hibernated and resumable (section 3), a client that
+resumes and consumes the channel up to `next` without seeing `ErrorAccepted`
+for a request knows the request was never received and may send it again.
+Entries are identified by `Seq`, so entries that are delivered again after a
+lost cursor advance are recognizable.
 
 #### 5.2.6 Sizes
 
@@ -236,7 +240,7 @@ the session.
 | `Size` | `u64` | size in bytes |
 | `Mode` | `u32` | `FileMode` (section 8.1) |
 | `Flags` | `FileInfoFlags` | owner relation and timestamp validity (section 8.2) |
-| `NLink` | `u32` | number of directory entries referring to the object, at least 1 |
+| `NLink` | `u32` | number of directory entries referring to the object (`0` if unlinked while still open) |
 | `InoHash` | `u64` | server-provided identity hint |
 | `MTime` | `Timespec` | last modification time, always meaningful |
 | `ATime` | `Timespec` | last access time, meaningful when `TIME_ATIME` is set |
