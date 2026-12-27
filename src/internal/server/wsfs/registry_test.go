@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 	"wsfs-core/internal/server/config"
 	"wsfs-core/internal/server/storage"
@@ -16,6 +17,7 @@ import (
 	"wsfs-core/internal/util"
 
 	"github.com/coder/websocket"
+	"github.com/rs/zerolog/log"
 )
 
 func testStorage(t *testing.T) *storage.Storage {
@@ -39,12 +41,22 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool, desc strin
 	t.Fatalf("timed out waiting for %s", desc)
 }
 
+func waitForSessionRemoval(t *testing.T, r *SessionRegistry, id string) {
+	t.Helper()
+	waitUntil(t, 2*time.Second, func() bool {
+		r.mu.RLock()
+		defer r.mu.RUnlock()
+		_, exists := r.sessions[id]
+		return !exists
+	}, "session removal")
+}
+
 func TestSessionRegistryGlobalAndUserLimits(t *testing.T) {
 	st := testStorage(t)
 	r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 3})
 	t.Cleanup(r.Stop)
 
-	idA1, sA1, err := r.newSession("alice", 2, st, util.FsIds{}, FeatureOptions{})
+	_, sA1, err := r.newSession("alice", 2, st, util.FsIds{}, FeatureOptions{})
 	if err != nil {
 		t.Fatalf("alice #1: %v", err)
 	}
@@ -54,13 +66,11 @@ func TestSessionRegistryGlobalAndUserLimits(t *testing.T) {
 		sA1.Lock.Unlock()
 		t.Fatal("newSession returned an unlocked session")
 	}
-	sA1.Lock.Unlock()
 
-	idA2, sA2, err := r.newSession("alice", 2, st, util.FsIds{}, FeatureOptions{})
+	_, sA2, err := r.newSession("alice", 2, st, util.FsIds{}, FeatureOptions{})
 	if err != nil {
 		t.Fatalf("alice #2: %v", err)
 	}
-	sA2.Lock.Unlock()
 
 	// Per-user limit reached for alice, while global limit (3) still has room.
 	if _, _, err := r.newSession("alice", 2, st, util.FsIds{}, FeatureOptions{}); !errors.Is(err, ErrUserSessionLimitReached) {
@@ -68,11 +78,10 @@ func TestSessionRegistryGlobalAndUserLimits(t *testing.T) {
 	}
 
 	// Another user can take the remaining global slot.
-	idB1, sB1, err := r.newSession("bob", 2, st, util.FsIds{}, FeatureOptions{})
+	_, sB1, err := r.newSession("bob", 2, st, util.FsIds{}, FeatureOptions{})
 	if err != nil {
 		t.Fatalf("bob #1: %v", err)
 	}
-	sB1.Lock.Unlock()
 
 	// Global limit reached even for a user with remaining personal quota.
 	if _, _, err := r.newSession("bob", 2, st, util.FsIds{}, FeatureOptions{}); !errors.Is(err, ErrGlobalSessionLimitReached) {
@@ -83,17 +92,17 @@ func TestSessionRegistryGlobalAndUserLimits(t *testing.T) {
 	}
 
 	// Deleting a session frees both global and user quotas; double delete is a no-op.
-	r.delSession(idA1)
-	r.delSession(idA1)
+	r.destroySession(sA1)
+	r.destroySession(sA1)
 
 	_, sA3, err := r.newSession("alice", 2, st, util.FsIds{}, FeatureOptions{})
 	if err != nil {
-		t.Fatalf("alice after delSession: %v", err)
+		t.Fatalf("alice after destroySession: %v", err)
 	}
 	sA3.Lock.Unlock()
 
-	r.delSession(idA2)
-	r.delSession(idB1)
+	r.destroySession(sA2)
+	r.destroySession(sB1)
 }
 
 func TestSessionRegistryInactiveCollectionFreesQuota(t *testing.T) {
@@ -124,9 +133,7 @@ func TestSessionRegistryInactiveCollectionFreesQuota(t *testing.T) {
 		r.collectInactiveOnce()
 	}
 
-	if r.getSession(idHibernated) != nil {
-		t.Fatal("hibernated session was not collected")
-	}
+	waitForSessionRemoval(t, r, idHibernated)
 	if r.getSession(idActive) == nil {
 		t.Fatal("active session was unexpectedly collected")
 	}
@@ -139,6 +146,103 @@ func TestSessionRegistryInactiveCollectionFreesQuota(t *testing.T) {
 	sNew.Lock.Unlock()
 }
 
+type sessionTestLog struct {
+	mu  sync.Mutex
+	buf strings.Builder
+}
+
+func (l *sessionTestLog) Write(p []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(p)
+}
+
+func (l *sessionTestLog) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func TestBlockedSessionDestruction(t *testing.T) {
+	st := testStorage(t)
+	synctest.Test(t, func(t *testing.T) {
+		r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 2})
+		defer r.Stop()
+		id, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		release := make(chan struct{})
+		defer func() {
+			if release != nil {
+				close(release)
+			}
+		}()
+		s.reliableGroup.Go(func() error { <-release; return nil })
+		s.Lock.Unlock()
+
+		var logs sessionTestLog
+		old := log.Logger
+		log.Logger = old.Output(&logs)
+		defer func() { log.Logger = old }()
+		for range sessionInactiveMaxCount {
+			r.collectInactiveOnce()
+		}
+		synctest.Wait()
+		if r.getSession(id) != nil || s.Lock.TryLock() {
+			t.Fatal("destroying session can still be resumed")
+		}
+		if _, _, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{}); !errors.Is(err, ErrUserSessionLimitReached) {
+			t.Fatalf("user quota released too early: %v", err)
+		}
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		req.Header.Set("X-Wsfs-Resume", id)
+		rec := httptest.NewRecorder()
+		NewHandler(nil, util.FsIds{}, FeatureOptions{}, r).ServeHTTP(rec, req, &storage.User{Name: "alice", Storage: st})
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("resume status = %d, want 400", rec.Code)
+		}
+
+		time.Sleep(119 * time.Second)
+		synctest.Wait()
+		if strings.Count(logs.String(), "Destroying session") != 1 || strings.Contains(logs.String(), "Session destroyed") || strings.Contains(logs.String(), "120 seconds") {
+			t.Fatalf("unexpected logs before deadline: %s", logs.String())
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if strings.Count(logs.String(), "120 seconds") != 1 {
+			t.Fatalf("missing warning at deadline: %s", logs.String())
+		}
+
+		otherID, other, err := r.newSession("bob", 1, st, util.FsIds{}, FeatureOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		other.Lock.Unlock()
+		if _, _, err := r.newSession("charlie", 0, st, util.FsIds{}, FeatureOptions{}); !errors.Is(err, ErrGlobalSessionLimitReached) {
+			t.Fatalf("global quota released too early: %v", err)
+		}
+		for range sessionInactiveMaxCount {
+			r.collectInactiveOnce()
+		}
+		synctest.Wait()
+		if _, exists := r.sessions[otherID]; exists || len(r.sessions) != 1 {
+			t.Fatal("blocked cleanup interfered with another session")
+		}
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if strings.Count(logs.String(), "120 seconds") != 1 || strings.Count(logs.String(), "Session destroyed") != 1 {
+			t.Fatalf("repeated warning or premature completion: %s", logs.String())
+		}
+		close(release)
+		synctest.Wait()
+		release = nil
+		if len(r.sessions) != 0 || len(r.userCounts) != 0 || strings.Count(logs.String(), "Session destroyed") != 2 {
+			t.Fatalf("cleanup did not finish: %s", logs.String())
+		}
+	})
+}
+
 func TestSessionRegistryReconfigureLimits(t *testing.T) {
 	st := testStorage(t)
 	r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 3})
@@ -148,13 +252,11 @@ func TestSessionRegistryReconfigureLimits(t *testing.T) {
 	if err != nil {
 		t.Fatalf("session #1: %v", err)
 	}
-	s1.Lock.Unlock()
 
 	id2, s2, err := r.newSession("bob", 0, st, util.FsIds{}, FeatureOptions{})
 	if err != nil {
 		t.Fatalf("session #2: %v", err)
 	}
-	s2.Lock.Unlock()
 
 	// Lowering global limit below current count keeps existing sessions alive
 	// but rejects new ones until count drops below the new limit.
@@ -167,7 +269,7 @@ func TestSessionRegistryReconfigureLimits(t *testing.T) {
 	}
 
 	// Deleting one leaves 1 session, still at limit 1.
-	r.delSession(id1)
+	r.destroySession(s1)
 	if _, _, err := r.newSession("charlie", 0, st, util.FsIds{}, FeatureOptions{}); !errors.Is(err, ErrGlobalSessionLimitReached) {
 		t.Fatalf("at new limit 1, err = %v, want ErrGlobalSessionLimitReached", err)
 	}
@@ -179,7 +281,7 @@ func TestSessionRegistryReconfigureLimits(t *testing.T) {
 		t.Fatalf("after setting unlimited, err = %v", err)
 	}
 	s3.Lock.Unlock()
-	r.delSession(id2)
+	r.destroySession(s2)
 }
 
 func TestSessionRegistryConcurrentLimits(t *testing.T) {
@@ -391,9 +493,7 @@ func TestHandlerWebSocketLifecycleLimitsResumeAndBadSubprotocol(t *testing.T) {
 	if err := resumedConn.Close(websocket.StatusNormalClosure, "bye"); err != nil {
 		t.Fatalf("alice graceful close: %v", err)
 	}
-	waitUntil(t, 2*time.Second, func() bool {
-		return r.getSession(aliceID) == nil
-	}, "alice session destruction after graceful close")
+	waitForSessionRemoval(t, r, aliceID)
 
 	// Alice can now open a brand new session.
 	aliceConn2, _, err := dial("alice", "", []string{wsfsprotocol.WSSubprotocol})

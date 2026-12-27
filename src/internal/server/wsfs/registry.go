@@ -26,7 +26,7 @@ type SessionRegistry struct {
 	mu          sync.RWMutex
 	idSource    sessionIdSource
 	maxSessions int
-	sessions    map[string]*session
+	sessions    map[string]*session // nil reserves the ID and quota during destruction
 	userCounts  map[string]int
 	ctx         context.Context
 
@@ -66,11 +66,11 @@ func (r *SessionRegistry) CollectInactiveSessions() {
 }
 
 func (r *SessionRegistry) collectInactiveOnce() bool {
-	var expired []string
+	var expired []*session
 
 	r.mu.RLock()
 	existsSession := len(r.sessions) > 0
-	for id, s := range r.sessions {
+	for _, s := range r.sessions {
 		if s == nil {
 			continue
 		}
@@ -78,9 +78,8 @@ func (r *SessionRegistry) collectInactiveOnce() bool {
 		if s.Lock.TryLock() {
 			s.inactiveCount += 1
 			if s.inactiveCount >= sessionInactiveMaxCount {
-				// Keep s.Lock held until delSession removes it so no concurrent
-				// resume can attach to an expiring session.
-				expired = append(expired, id)
+				// Transfer the lock to the cleanup goroutine.
+				expired = append(expired, s)
 				continue
 			}
 			s.Lock.Unlock()
@@ -88,8 +87,8 @@ func (r *SessionRegistry) collectInactiveOnce() bool {
 	}
 	r.mu.RUnlock()
 
-	for _, id := range expired {
-		r.delSession(id)
+	for _, s := range expired {
+		go r.destroySession(s)
 	}
 	return existsSession
 }
@@ -156,26 +155,41 @@ func (r *SessionRegistry) newSession(username string, userMaxSessions int, stora
 	}
 }
 
-func (r *SessionRegistry) delSession(id string) {
+// destroySession takes ownership of s.Lock after command dispatch has stopped.
+// Never unlock it: a resume request may still hold a pointer obtained before
+// the registry entry was replaced.
+func (r *SessionRegistry) destroySession(s *session) {
 	r.mu.Lock()
-	s, ok := r.sessions[id]
-	if ok {
-		delete(r.sessions, id)
-		if s != nil {
-			if n := r.userCounts[s.Username] - 1; n > 0 {
-				r.userCounts[s.Username] = n
-			} else {
-				delete(r.userCounts, s.Username)
-			}
-		}
-	}
-	r.mu.Unlock()
-
-	if !ok {
+	if r.sessions[s.Id] != s {
+		r.mu.Unlock()
 		return
 	}
-	if s != nil {
-		s.clearFDs()
+	r.sessions[s.Id] = nil
+	r.mu.Unlock()
+
+	log.Info().Str("Id", s.Id).Msg("Destroying session")
+	warned := make(chan struct{})
+	timer := time.AfterFunc(120*time.Second, func() {
+		log.Warn().Str("Id", s.Id).Msg("Session destruction has taken over 120 seconds")
+		close(warned)
+	})
+
+	_ = s.cmdGroup.Wait()
+	_ = s.reliableGroup.Wait()
+	s.clearFDs()
+
+	if !timer.Stop() {
+		// Keep the warning ahead of the completion log even at the deadline.
+		<-warned
 	}
-	log.Info().Str("Id", id).Msg("Session destroyed")
+
+	r.mu.Lock()
+	delete(r.sessions, s.Id)
+	if n := r.userCounts[s.Username] - 1; n > 0 {
+		r.userCounts[s.Username] = n
+	} else {
+		delete(r.userCounts, s.Username)
+	}
+	r.mu.Unlock()
+	log.Info().Str("Id", s.Id).Msg("Session destroyed")
 }

@@ -111,6 +111,11 @@ func (h *Handler) ServeHTTP(rsp http.ResponseWriter, req *http.Request, user *st
 			return
 		}
 		if !session.Lock.TryLock() {
+			// Destruction may have started since the first lookup.
+			if h.registry.getSession(id) != session {
+				rsp.WriteHeader(http.StatusBadRequest)
+				return
+			}
 			rsp.WriteHeader(http.StatusPreconditionFailed)
 			return
 		}
@@ -121,9 +126,10 @@ func (h *Handler) ServeHTTP(rsp http.ResponseWriter, req *http.Request, user *st
 	defer func() {
 		if !succeeded {
 			if created {
-				h.registry.delSession(id)
+				h.registry.destroySession(session)
+			} else {
+				session.Lock.Unlock()
 			}
-			session.Lock.Unlock()
 		}
 	}()
 

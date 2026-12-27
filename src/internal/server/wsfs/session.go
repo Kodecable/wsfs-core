@@ -22,7 +22,7 @@ const writeStreamInputBuffer = 4
 const sessionFastBuffer = 32
 
 type session struct {
-	// Lock is an external indicator of whether a session is running.
+	// Lock is available only while the session is hibernating.
 	Lock sync.Mutex
 
 	Id       string
@@ -127,16 +127,15 @@ func (s *session) stopConn() {
 		_ = conn.CloseNow()
 	}
 	s.clearWriteStreams()
-	_ = s.cmdGroup.Wait()
 	s.connErrLock.Unlock()
 
 	if gracefulClose {
 		log.Info().Str("From", s.remoteAddr).Str("Id", s.Id).Msg("Session closed")
-		s.registry.delSession(s.Id)
-		s.Lock.Unlock()
+		s.registry.destroySession(s)
 		return
 	}
 
+	_ = s.cmdGroup.Wait()
 	log.Error().Str("From", s.remoteAddr).Str("Id", s.Id).Err(connErr).Msg("Failed to read/write message")
 	log.Info().Str("From", s.remoteAddr).Str("Id", s.Id).Msg("Session hibernated")
 
@@ -233,8 +232,6 @@ func (s *session) readLoop(conn *websocket.Conn) {
 			}
 		}
 		s.stopConn()
-
-		_ = s.cmdGroup.Wait()
 	}()
 
 	for {

@@ -133,10 +133,14 @@ WSFS natively supports Linux-style extended attributes (xattrs), but the server 
 
 WSFS session counts can be bounded globally via `WSFS.MaxSessions` and per user via `WSFS.DefaultUserMaxSessions`, with optional per-user overrides via `Users[].MaxSessions` and `Anonymous.MaxSessions` (`0` means unlimited).
 
-- Both active and hibernated sessions count toward the limits.
+- Active sessions, hibernated sessions, and sessions undergoing destruction all count toward the global and per-user limits.
 - When a limit is reached, new session handshakes are rejected with HTTP status `429 Too Many Requests`.
 - Resuming an existing session (`X-Wsfs-Resume`) does not create a new session and is not blocked by the limits.
 - Lowering limits on reload does not close existing sessions; it only prevents creating new sessions until counts drop below the new limits.
+
+Once destruction starts, the session can no longer be resumed. A request that depends on external state can delay destruction indefinitely. For example, `CmdSetFileLockWait` may be waiting for another process to release a file lock. The server intentionally keeps the session counted against both limits until all commands finish and cleanup completes. This prevents new sessions from repeatedly taking the place of sessions that still hold resources.
+
+The server logs `Destroying session` when cleanup starts and `Session destroyed` when it finishes. If cleanup is still pending after 120 seconds, the server logs a single warning for that session. The warning does not cancel the request or free the session slot.
 
 ## Client
 
@@ -326,7 +330,7 @@ For read, write, and `copy_file_range`, callers must rely on returned byte count
 
 After the initial WSFS WebSocket handshake, the server returns a session identifier in the `X-Wsfs-Resume` header.
 
-The server keeps a disconnected session in a hibernated state instead of immediately discarding it. When the connection is lost, the mount client sends the `X-Wsfs-Resume` header on a new WebSocket handshake to resume the existing session. A normal WebSocket close initiated by the mount client removes the session rather than hibernating it.
+After a connection loss, the server keeps the session in a hibernated state. The mount client sends the `X-Wsfs-Resume` header on a new WebSocket handshake to resume the existing session. A normal WebSocket close initiated by the mount client starts [session destruction](#session-limits).
 
 ### WebSocket Keepalive
 

@@ -63,7 +63,10 @@ Enable = true
 # Allow xattr names that start with one of these prefixes. Empty prefixes are ignored.
 #AllowedXAttrPrefix = ["user.wsfs_test."]
 
-# Maximum number of WSFS sessions across the server (active + hibernated). 0 means unlimited.
+# Maximum number of WSFS sessions across the server. 0 means unlimited.
+# Global and per-user limits include active, hibernated and destroying sessions.
+# A pending file lock can delay cleanup indefinitely. The session intentionally
+# continues to count toward both limits until cleanup finishes.
 #MaxSessions = 0
 
 # Default maximum number of WSFS sessions per user. 0 means unlimited.
