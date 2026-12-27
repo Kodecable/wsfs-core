@@ -31,6 +31,8 @@ const (
 	recursionMax = 256
 
 	preconditionPropfindFiniteDepth = "propfind-finite-depth"
+
+	sabredavPartialUpdateContentType = "application/x-sabredav-partialupdate"
 )
 
 type Handler struct {
@@ -118,6 +120,7 @@ func (h *Handler) handleOptions(rsp http.ResponseWriter, req *http.Request, user
 			allow = "OPTIONS, GET, HEAD, PROPFIND"
 			if !user.ReadOnly {
 				allow += ", DELETE, PROPPATCH, COPY, MOVE, PUT, PATCH"
+				rsp.Header().Set("Accept-Patch", sabredavPartialUpdateContentType)
 			}
 		}
 	} else if os.IsNotExist(err) {
@@ -300,10 +303,11 @@ func (h *Handler) handlePartialPut(req *http.Request, path, contentRange string)
 }
 
 // follow https://sabre.io/dav/http-patch/
-func (h *Handler) handlePatch(_ http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
+func (h *Handler) handlePatch(rsp http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
 	path := st.Path + req.URL.Path
 
-	if !strings.EqualFold(req.Header.Get("Content-Type"), "application/x-sabredav-partialupdate") {
+	if !strings.EqualFold(req.Header.Get("Content-Type"), sabredavPartialUpdateContentType) {
+		rsp.Header().Set("Accept-Patch", sabredavPartialUpdateContentType)
 		return http.StatusUnsupportedMediaType, nil
 	}
 
