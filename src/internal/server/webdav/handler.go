@@ -86,6 +86,7 @@ func (h *Handler) ServeHTTP(rsp http.ResponseWriter, req *http.Request, user *st
 		case "PROPFIND":
 			status, err = h.handlePropfind(rsp, req, user.Storage)
 		case "PROPPATCH":
+			// a little magic
 			status, err = h.handlePropfind(rsp, req, user.Storage)
 		}
 	}
@@ -432,13 +433,19 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 		}
 		return http.StatusMethodNotAllowed, err
 	}
+
 	depth := infiniteDepth
-	if hdr := req.Header.Get("Depth"); hdr != "" {
-		depth = parseDepth(hdr)
-		if depth == invalidDepth {
-			return http.StatusBadRequest, errInvalidDepth
+	if req.Method == "PROPFIND" {
+		if hdr := req.Header.Get("Depth"); hdr != "" {
+			depth = parseDepth(hdr)
+			if depth == invalidDepth {
+				return http.StatusBadRequest, errInvalidDepth
+			}
 		}
+	} else {
+		depth = 0
 	}
+
 	if depth == infiniteDepth && !h.allowPropfindInfDepth {
 		preconditionErrorResponse(rsp, preconditionPropfindFiniteDepth, req.URL.Path, http.StatusForbidden)
 		return
