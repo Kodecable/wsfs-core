@@ -3,6 +3,7 @@
 package wsfs
 
 import (
+	"runtime"
 	"syscall"
 
 	"wsfs-core/internal/server/wsfs/ofdlock"
@@ -107,6 +108,50 @@ func (s *session) dropLockHandle(key lockHandleKey, h *lockHandle) {
 	}
 }
 
+// unlockForDrain releases the entire description, including any byte ranges
+// held by the same owner before the current command.
+func (s *session) unlockForDrain(fd int, domain uint8) {
+	err := ignoringEINTR(func() error {
+		if domain == wsfsprotocol.LOCK_DOMAIN_FLOCK {
+			return setFlock(fd, wsfsprotocol.FILELOCK_UNLOCK, false)
+		}
+		return ofdlock.SetLock(fd, wsfsprotocol.FileLockInfo{
+			Type: wsfsprotocol.FILELOCK_UNLOCK, Whence: wsfsprotocol.WHENCE_SET,
+		}, false)
+	})
+	if err != nil {
+		log.Warn().Err(err).Str("Id", s.Id).Int("FD", fd).Uint8("Domain", domain).
+			Msg("Failed to release lock during session destruction")
+	}
+}
+
+// releaseAllLocks wakes waiters without closing descriptors still in use.
+func (s *session) releaseAllLocks() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	s.fds.Range(func(_, value any) bool {
+		s.unlockForDrain(int(value.(sfd_t)), wsfsprotocol.LOCK_DOMAIN_FLOCK)
+		return true
+	})
+
+	// A concurrent whole-file unlock may drop the handle. Pin it across
+	// the syscall without holding lockHandlesMu during filesystem I/O.
+	s.lockHandles.Range(func(key, value any) bool {
+		h := value.(*lockHandle)
+		s.lockHandlesMu.Lock()
+		if h.removed {
+			s.lockHandlesMu.Unlock()
+			return true
+		}
+		h.refs++
+		s.lockHandlesMu.Unlock()
+		s.unlockForDrain(h.fd, wsfsprotocol.LOCK_DOMAIN_POSIX_OFD)
+		s.releaseLockHandle(key.(lockHandleKey), h)
+		return true
+	})
+}
+
 // clearLockHandles closes every lock description of the session.
 func (s *session) clearLockHandles() {
 	s.lockHandlesMu.Lock()
@@ -190,14 +235,32 @@ func (s *session) cmdSetFileLockCommon(clientMark uint8, fd uint32, lock wsfspro
 			s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "flock requires the whole file")
 			return
 		}
+		if s.drainingLocks.Load() {
+			return
+		}
 		err = setFlock(sfd, lock.Type, blocking)
+		if err == nil && lock.Type != wsfsprotocol.FILELOCK_UNLOCK && s.drainingLocks.Load() {
+			// A concurrent Close may have retired this FD while flock slept.
+			if current, ok := s.fds.Load(fd); ok && current == rsfd {
+				s.unlockForDrain(sfd, lock.Domain)
+			}
+		}
 	case wsfsprotocol.LOCK_DOMAIN_POSIX_OFD:
 		key, h, herr := s.acquireLockHandle(sfd, lock.Owner)
 		if herr != nil {
 			s.reliableError(clientMark, ofdLockErrorCode(herr), "syscall error")
 			return
 		}
+		// Check after acquiring the handle so a command that passes this
+		// check has already published its handle for the destruction sweep.
+		if s.drainingLocks.Load() {
+			s.releaseLockHandle(key, h)
+			return
+		}
 		err = ofdlock.SetLock(h.fd, lock, blocking)
+		if err == nil && lock.Type != wsfsprotocol.FILELOCK_UNLOCK && s.drainingLocks.Load() {
+			s.unlockForDrain(h.fd, lock.Domain)
+		}
 		if err == nil && lock.Type == wsfsprotocol.FILELOCK_UNLOCK &&
 			lock.Start == 0 && lock.Size == 0 {
 			// Releasing the whole file releases the owner: the description is

@@ -174,7 +174,14 @@ func (r *SessionRegistry) destroySession(s *session) {
 		close(warned)
 	})
 
+	// Finish ordinary I/O and stabilize the FD table before unlocking.
 	_ = s.cmdGroup.Wait()
+
+	// Publish draining BEFORE releasing any locks. Otherwise a waiter could
+	// wake during the sweep, acquire an already visited lock and keep it,
+	// leaving another waiter blocked forever in reliableGroup.Wait.
+	s.drainingLocks.Store(true)
+	s.releaseAllLocks()
 	_ = s.reliableGroup.Wait()
 	s.clearFDs()
 

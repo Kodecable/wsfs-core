@@ -61,6 +61,7 @@ type session struct {
 	// reference counts and the map itself.
 	lockHandlesMu sync.Mutex
 	lockHandles   sync.Map
+	drainingLocks atomic.Bool
 
 	cmdGroup      errgroup.Group
 	reliableGroup errgroup.Group
