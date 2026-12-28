@@ -15,7 +15,7 @@ type FileInfo struct {
 }
 %}
 
-{% func List(cacheId string, paths []string, files []FileInfo, showDirSize bool, hideDirSlash bool, customCSS bool, customJS bool, ReadOnly bool) %}<!DOCTYPE html>
+{% func ListBegin(cacheId string, paths []string, customCSS bool, customJS bool, ReadOnly bool) %}<!DOCTYPE html>
 <html lang="en">
 
 <head>
@@ -46,10 +46,9 @@ type FileInfo struct {
             <th scope="col" id="sizeHeader" data-t>Size</th>
             <th scope="col" id="timeHeader" data-t>Modification Time</th>{% stripspace %}
             </tr></thead>
-            <tbody>
-            {% if len(files) == 0 %}
-            <tr class="empty"><td colspan="3" data-t>Empty directory</td></tr>
-            {% endif %}
+            <tbody>{% endstripspace %}{% endfunc %}
+
+{% func ListItems(files []FileInfo, showDirSize bool, hideDirSlash bool) %}{% stripspace %}
             {% for _, file := range files %}
             {% newline %}{% endstripspace %}            {% stripspace %}
             <tr {% if file.IsDir %}{% space %}class="dirItem"{% endif %}>
@@ -62,6 +61,12 @@ type FileInfo struct {
                 <td title="{%s= file.MTime.UTC().Format(http.TimeFormat) %}">{%s= file.MTime.Format("2006-01-02 15:04:05") %}</td>
             </tr>
             {% endfor %}
+            {% endstripspace %}{% endfunc %}
+
+{% func ListEnd(empty bool) %}{% stripspace %}
+            {% if empty %}
+            <tr class="empty"><td colspan="3" data-t>Empty directory</td></tr>
+            {% endif %}
             {% endstripspace %}
             </tbody>
         </table>
@@ -69,3 +74,5 @@ type FileInfo struct {
 </body>
 </html>
 {% endfunc %}
+
+{% func List(cacheId string, paths []string, files []FileInfo, showDirSize bool, hideDirSlash bool, customCSS bool, customJS bool, ReadOnly bool) %}{%= ListBegin(cacheId, paths, customCSS, customJS, ReadOnly) %}{%= ListItems(files, showDirSize, hideDirSlash) %}{%= ListEnd(len(files) == 0) %}{% endfunc %}

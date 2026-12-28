@@ -11,6 +11,8 @@ import (
 	internalerror "wsfs-core/internal/server/internalError"
 	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/server/webui/templates"
+
+	"github.com/rs/zerolog/log"
 )
 
 //go:embed resources/*
@@ -49,21 +51,27 @@ func (w *Handler) ServeList(rsp http.ResponseWriter, req *http.Request, user *st
 	rsp.Header().Set("Content-Type", "text/html")
 	rsp.Header().Set("Accept-Ranges", "none")
 
-	arg, err := list(req.URL.Path, user.Storage)
+	apath := user.Storage.Path + req.URL.Path
+	f, err := os.Open(apath)
 	if err != nil {
-		if os.IsNotExist(err) {
-			err = internalerror.ErrInternalNotFound
-		} else if os.IsPermission(err) {
-			err = internalerror.ErrInternalForbidden
-		} else {
-			err = internalerror.Wrap(err)
-		}
-		w.ServeError(rsp, req, err)
+		log.Warn().Err(err).Str("Path", apath).Msg("Open dir failed")
+		w.serveListError(rsp, req, err)
 		return
 	}
+	defer f.Close()
 
-	rsp.WriteHeader(http.StatusOK)
-	templates.WriteList(rsp, w.cacheId, arg.Paths, arg.Files, w.showDirSize, w.hideDirSlash, w.customCSS, w.customJS, user.ReadOnly)
+	w.streamList(rsp, req, user, apath, f, listReadDirBatchSize)
+}
+
+func (w *Handler) serveListError(rsp http.ResponseWriter, req *http.Request, err error) {
+	if os.IsNotExist(err) {
+		err = internalerror.ErrInternalNotFound
+	} else if os.IsPermission(err) {
+		err = internalerror.ErrInternalForbidden
+	} else {
+		err = internalerror.Wrap(err)
+	}
+	w.ServeError(rsp, req, err)
 }
 
 func (w *Handler) ServeAssets(rsp http.ResponseWriter, req *http.Request) {
