@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"errors"
+	"math"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,7 +13,6 @@ import (
 	"time"
 	"wsfs-core/internal/server/config"
 	"wsfs-core/internal/server/listener"
-	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/share/wsfsprotocol"
 
 	"github.com/coder/websocket"
@@ -176,30 +176,6 @@ func TestHubReloadReusesStartupRegistry(t *testing.T) {
 	}
 }
 
-func TestNewServerRejectsNegativeWSFSMaxSessions(t *testing.T) {
-	_, err := NewServer(config.Server{
-		WSFS: config.WSFS{
-			Enable:      true,
-			MaxSessions: -1,
-		},
-	}, nil)
-	if err == nil {
-		t.Fatal("expected error for negative WSFS.MaxSessions")
-	}
-}
-
-func TestNewServerRejectsNegativeDefaultUserMaxSessions(t *testing.T) {
-	for _, proxyAuth := range []bool{false, true} {
-		_, err := NewServer(config.Server{
-			WSFS:      config.WSFS{DefaultUserMaxSessions: -1},
-			ProxyAuth: config.ProxyAuth{Enable: proxyAuth},
-		}, nil)
-		if !errors.Is(err, storage.ErrNegativeMaxSessions) {
-			t.Errorf("proxyAuth=%v: err = %v, want %v", proxyAuth, err, storage.ErrNegativeMaxSessions)
-		}
-	}
-}
-
 func TestHubReloadUserMaxSessionsAndAnonymousSharedQuota(t *testing.T) {
 	dir := t.TempDir()
 	hash, err := bcrypt.GenerateFromPassword([]byte("secret"), bcrypt.MinCost)
@@ -207,8 +183,7 @@ func TestHubReloadUserMaxSessionsAndAnonymousSharedQuota(t *testing.T) {
 		t.Fatalf("hash password: %v", err)
 	}
 
-	intPtr := func(v int) *int { return &v }
-	makeConf := func(aliceLimit *int, anonLimit *int) config.Server {
+	makeConf := func(aliceLimit, anonLimit *uint32) config.Server {
 		return config.Server{
 			Listener: config.Listener{
 				Network: listener.SystemdSocketNetwork,
@@ -239,7 +214,7 @@ func TestHubReloadUserMaxSessionsAndAnonymousSharedQuota(t *testing.T) {
 		t.Fatalf("new hub: %v", err)
 	}
 	controller := newUnstartedTestController(t, hub)
-	if _, err := hub.startServing(makeConf(nil, intPtr(1)), controller, testTarget()); err != nil {
+	if _, err := hub.startServing(makeConf(nil, new(uint32(1))), controller, testTarget()); err != nil {
 		t.Fatalf("start serving: %v", err)
 	}
 	t.Cleanup(hub.wsfsRegistry.Load().Stop)
@@ -294,7 +269,7 @@ func TestHubReloadUserMaxSessionsAndAnonymousSharedQuota(t *testing.T) {
 	// Reload raising alice's per-user override to 2; existing session #1 must
 	// still be counted, so #2 succeeds and #3 hits 429.
 	hub.GetConfig = func() (config.Server, error) {
-		return makeConf(intPtr(2), intPtr(1)), nil
+		return makeConf(new(uint32(2)), new(uint32(1))), nil
 	}
 	runHubReload(t, hub)
 
@@ -366,4 +341,15 @@ func newStartedTestController(t *testing.T, hub *Hub) *listener.Controller {
 		}
 	})
 	return controller
+}
+
+func TestNewServerLockWaitOptions(t *testing.T) {
+	c := config.Server{WSFS: config.WSFS{LockWaitLimit: math.MaxUint32}}
+	if _, err := NewServer(c, nil); err != nil {
+		t.Fatalf("maximum lock wait limit: %v", err)
+	}
+	c.WSFS.LockSlowIntervalMs = 63
+	if _, err := NewServer(c, nil); err == nil || !strings.Contains(err.Error(), "WSFS.LockSlowIntervalMs") {
+		t.Errorf("expected lock interval error, got %v", err)
+	}
 }

@@ -101,12 +101,12 @@ func parseProxyUsername(v string) (string, error) {
 	return v, storage.ValidateUsername(v)
 }
 
-func parseProxyMaxSessions(v string) (int, error) {
-	n, err := strconv.Atoi(v)
+func parseProxyMaxSessions(v string) (uint32, error) {
+	n, err := strconv.ParseUint(v, 10, 32)
 	if err != nil {
 		return 0, err
 	}
-	return n, storage.ValidateMaxSessions(n)
+	return uint32(n), nil
 }
 
 func proxyHeaderAuth(cfg *config.ProxyAuth, req *http.Request) (*storage.User, error) {

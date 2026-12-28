@@ -50,10 +50,6 @@ func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonym
 
 		maxSessions := conf.WSFS.DefaultUserMaxSessions
 		if us.MaxSessions != nil {
-			if err = ValidateMaxSessions(*us.MaxSessions); err != nil {
-				err = fmt.Errorf("user %q %w", us.Name, err)
-				return
-			}
 			maxSessions = *us.MaxSessions
 		}
 
@@ -77,10 +73,6 @@ func NewUsers(conf config.Server, anonymousUsername string) (users Users, anonym
 		}
 		maxSessions := conf.WSFS.DefaultUserMaxSessions
 		if conf.Anonymous.MaxSessions != nil {
-			if err = ValidateMaxSessions(*conf.Anonymous.MaxSessions); err != nil {
-				err = fmt.Errorf("anonymous user %w", err)
-				return
-			}
 			maxSessions = *conf.Anonymous.MaxSessions
 		}
 

@@ -44,15 +44,17 @@ func TestLockHandleConcurrentLifecycle(t *testing.T) {
 					errCh <- err
 					return
 				}
-				err = ofdlock.SetLock(h.fd, shared, false)
+				err = h.setLock(shared)
 				if err != nil && !ofdlock.IsConflict(err) {
 					errCh <- err
 					s.releaseLockHandle(key, h)
 					return
 				}
-				// Whole-file unlock drops the description, exactly like the
-				// lock command does after an owner release.
-				s.dropLockHandle(key, h)
+				if err := h.setLock(lockInfo(wsfsprotocol.FILELOCK_UNLOCK, 0, 0)); err != nil {
+					s.releaseLockHandle(key, h)
+					errCh <- err
+					return
+				}
 				s.releaseLockHandle(key, h)
 
 				if k, hh, ok := s.borrowLockHandle(fd, owner); ok {

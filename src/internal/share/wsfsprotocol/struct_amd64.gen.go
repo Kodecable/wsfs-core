@@ -203,7 +203,7 @@ func GetFileInfoRequiredSize(d FileInfo) int {
 }
 
 func GetFileLockInfoRequiredSize(d FileLockInfo) int {
-	return 27
+	return 26
 }
 
 func GetRspAdvanceReliableCursorRequiredSize(d RspAdvanceReliableCursor) int {
@@ -1952,8 +1952,6 @@ func appendFileLockInfo(d FileLockInfo, scratch []byte) (out []byte, payload []b
 	out = scratch
 	// Type uint8
 	out = append(out, byte(d.Type))
-	// Whence uint8
-	out = append(out, byte(d.Whence))
 	// Start uint64
 	out = binary.LittleEndian.AppendUint64(out, uint64(d.Start))
 	// Size uint64
@@ -3804,10 +3802,6 @@ func ReadFileInfoFromReader(d *FileInfo, r io.Reader) error {
 func ReadFileLockInfoFromReader(d *FileLockInfo, r io.Reader) error {
 	// Type uint8
 	if _, err := io.ReadFull(r, unsafe.Slice((*byte)(unsafe.Pointer(&d.Type)), 1)); err != nil {
-		return err
-	}
-	// Whence uint8
-	if _, err := io.ReadFull(r, unsafe.Slice((*byte)(unsafe.Pointer(&d.Whence)), 1)); err != nil {
 		return err
 	}
 	// Start uint64

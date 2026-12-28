@@ -4,7 +4,6 @@ package wsfs
 
 import (
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +12,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"wsfs-core/internal/server/config"
@@ -22,13 +22,11 @@ import (
 	"wsfs-core/internal/util"
 
 	"github.com/coder/websocket"
-	"golang.org/x/sys/unix"
 )
 
 func flockInfo(typ uint8) wsfsprotocol.FileLockInfo {
 	return wsfsprotocol.FileLockInfo{
 		Type:   typ,
-		Whence: wsfsprotocol.WHENCE_SET,
 		Domain: wsfsprotocol.LOCK_DOMAIN_FLOCK,
 	}
 }
@@ -36,7 +34,6 @@ func flockInfo(typ uint8) wsfsprotocol.FileLockInfo {
 func ofdLockInfo(typ uint8, owner, start, size uint64) wsfsprotocol.FileLockInfo {
 	return wsfsprotocol.FileLockInfo{
 		Type:   typ,
-		Whence: wsfsprotocol.WHENCE_SET,
 		Start:  start,
 		Size:   size,
 		Owner:  owner,
@@ -112,21 +109,6 @@ func assertOFDLockConflict(t *testing.T, path string, wantConflict bool) {
 	}
 }
 
-func startLockWaiter(s *session, clientMark uint8, fd uint32, info wsfsprotocol.FileLockInfo) (started <-chan struct{}, done <-chan struct{}) {
-	startedCh := make(chan struct{})
-	doneCh := make(chan struct{})
-	s.reliableGroup.Go(func() error {
-		close(startedCh)
-		defer close(doneCh)
-		s.cmdSetFileLockWait(clientMark, wsfsprotocol.CmdSetFileLockWaitStruct{
-			FD:       fd,
-			FileLock: info,
-		})
-		return nil
-	})
-	return startedCh, doneCh
-}
-
 func waitDone(t *testing.T, ch <-chan struct{}, timeout time.Duration, desc string) {
 	t.Helper()
 	select {
@@ -136,419 +118,69 @@ func waitDone(t *testing.T, ch <-chan struct{}, timeout time.Duration, desc stri
 	}
 }
 
-func ensureStillBlocked(t *testing.T, ch <-chan struct{}, d time.Duration, desc string) {
+func resumeLockSession(t *testing.T, s *session) *websocket.Conn {
 	t.Helper()
-	select {
-	case <-ch:
-		t.Fatalf("%s completed unexpectedly", desc)
-	case <-time.After(d):
+	// Release the pre-lock so the WebSocket resume handshake can attach.
+	s.Lock.Unlock()
+
+	h := NewHandler(nil, util.FsIds{}, FeatureOptions{}, s.registry)
+	user := &storage.User{Name: s.Username, Storage: s.storage, MaxSessions: 1}
+	served := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		h.ServeHTTP(w, req, user)
+		close(served)
+	}))
+	t.Cleanup(srv.Close)
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
+		HTTPHeader:   http.Header{"X-Wsfs-Resume": []string{s.Id}},
+		Subprotocols: []string{wsfsprotocol.WSSubprotocol},
+	})
+	if err != nil {
+		t.Fatalf("dial resume: %v", err)
 	}
+	waitDone(t, served, 2*time.Second, "server takeConn")
+
+	return conn
 }
 
-func TestDestroySessionSameSessionOFDConflict(t *testing.T) {
-	st := testStorage(t)
-	r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
-	t.Cleanup(r.Stop)
+func hibernateLockSession(t *testing.T, s *session, conn *websocket.Conn) {
+	t.Helper()
+	// Ungraceful disconnect triggers hibernation rather than destruction.
+	_ = conn.CloseNow()
+	// Reclaim the session lock for destroySession.
+	waitUntil(t, 2*time.Second, s.Lock.TryLock, "session hibernation")
+}
 
-	id, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+func TestLockResultDuringResume(t *testing.T) {
+	s := lockTestSession(t)
 	path := createLockTestFile(t)
+	_, holder := openSessionFD(t, s, path)
 	fd, _ := openSessionFD(t, s, path)
-
-	s.cmdSetFileLock(1, wsfsprotocol.CmdSetFileLockStruct{
-		FD:       fd,
-		FileLock: ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0),
-	})
-	assertOFDLockConflict(t, path, true)
-
-	started, waiterDone := startLockWaiter(s, 2, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 0, 0))
-	waitDone(t, started, time.Second, "OFD waiter start")
-	ensureStillBlocked(t, waiterDone, 50*time.Millisecond, "OFD waiter")
-
-	destroyDone := make(chan struct{})
-	go func() {
-		r.destroySession(s)
-		close(destroyDone)
-	}()
-
-	waitDone(t, destroyDone, 2*time.Second, "session destruction")
-	waitDone(t, waiterDone, time.Second, "OFD waiter exit")
-	waitForSessionRemoval(t, r, id)
-	assertOFDLockConflict(t, path, false)
-
-	_, s2, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-	if err != nil {
-		t.Fatalf("quota not released after destruction: %v", err)
-	}
-	r.destroySession(s2)
-}
-
-func TestDestroySessionSameSessionFlockConflict(t *testing.T) {
-	st := testStorage(t)
-	r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
-	t.Cleanup(r.Stop)
-
-	id, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-	if err != nil {
+	// Use a separate description so only the waiter sends a notification.
+	if err := setFlock(holder, wsfsprotocol.FILELOCK_WRITELOCK, false); err != nil {
 		t.Fatal(err)
 	}
-	path := createLockTestFile(t)
-	fd1, _ := openSessionFD(t, s, path)
-	fd2, _ := openSessionFD(t, s, path)
-
-	s.cmdSetFileLock(1, wsfsprotocol.CmdSetFileLockStruct{
-		FD:       fd1,
-		FileLock: flockInfo(wsfsprotocol.FILELOCK_WRITELOCK),
-	})
-	assertFlockConflict(t, path, true)
-
-	started, waiterDone := startLockWaiter(s, 2, fd2, flockInfo(wsfsprotocol.FILELOCK_WRITELOCK))
-	waitDone(t, started, time.Second, "flock waiter start")
-	ensureStillBlocked(t, waiterDone, 50*time.Millisecond, "flock waiter")
-
-	destroyDone := make(chan struct{})
-	go func() {
-		r.destroySession(s)
-		close(destroyDone)
-	}()
-
-	waitDone(t, destroyDone, 2*time.Second, "session destruction")
-	waitDone(t, waiterDone, time.Second, "flock waiter exit")
-	waitForSessionRemoval(t, r, id)
-	assertFlockConflict(t, path, false)
-
-	_, s2, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-	if err != nil {
-		t.Fatalf("quota not released after destruction: %v", err)
+	s.cmdSetFileLockCommon(1, fd, flockInfo(wsfsprotocol.FILELOCK_WRITELOCK), true)
+	if s.lockWaits.count.Load() != 1 {
+		t.Fatal("expected a pending waiter")
 	}
-	r.destroySession(s2)
-}
-
-func TestDestroySessionOneHolderEightWaiters(t *testing.T) {
-	const waiters = 8
-
-	t.Run("OFD", func(t *testing.T) {
-		st := testStorage(t)
-		r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
-		t.Cleanup(r.Stop)
-
-		_, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := createLockTestFile(t)
-		fd, _ := openSessionFD(t, s, path)
-
-		s.cmdSetFileLock(1, wsfsprotocol.CmdSetFileLockStruct{
-			FD:       fd,
-			FileLock: ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0),
-		})
-
-		doneChs := make([]<-chan struct{}, waiters)
-		for i := range waiters {
-			started, done := startLockWaiter(s, uint8(i+2), fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, uint64(i+2), 0, 0))
-			waitDone(t, started, time.Second, "OFD waiter start")
-			doneChs[i] = done
-		}
-		ensureStillBlocked(t, doneChs[0], 50*time.Millisecond, "OFD waiter 0")
-
-		destroyDone := make(chan struct{})
-		go func() {
-			r.destroySession(s)
-			close(destroyDone)
-		}()
-
-		waitDone(t, destroyDone, 3*time.Second, "OFD 1+8 session destruction")
-		for i, ch := range doneChs {
-			waitDone(t, ch, time.Second, "OFD waiter exit")
-			_ = i
-		}
-		assertOFDLockConflict(t, path, false)
-	})
-
-	t.Run("FLOCK", func(t *testing.T) {
-		st := testStorage(t)
-		r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
-		t.Cleanup(r.Stop)
-
-		_, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := createLockTestFile(t)
-		holderFD, _ := openSessionFD(t, s, path)
-
-		s.cmdSetFileLock(1, wsfsprotocol.CmdSetFileLockStruct{
-			FD:       holderFD,
-			FileLock: flockInfo(wsfsprotocol.FILELOCK_WRITELOCK),
-		})
-
-		doneChs := make([]<-chan struct{}, waiters)
-		for i := range waiters {
-			waiterFD, _ := openSessionFD(t, s, path)
-			started, done := startLockWaiter(s, uint8(i+2), waiterFD, flockInfo(wsfsprotocol.FILELOCK_WRITELOCK))
-			waitDone(t, started, time.Second, "flock waiter start")
-			doneChs[i] = done
-		}
-		ensureStillBlocked(t, doneChs[0], 50*time.Millisecond, "flock waiter 0")
-
-		destroyDone := make(chan struct{})
-		go func() {
-			r.destroySession(s)
-			close(destroyDone)
-		}()
-
-		waitDone(t, destroyDone, 3*time.Second, "flock 1+8 session destruction")
-		for _, ch := range doneChs {
-			waitDone(t, ch, time.Second, "flock waiter exit")
-		}
-		assertFlockConflict(t, path, false)
-	})
-}
-
-func TestDestroySessionLockAcquiredDuringDrainReleasedImmediately(t *testing.T) {
-	t.Run("OFD", func(t *testing.T) {
-		st := testStorage(t)
-		r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
-		t.Cleanup(r.Stop)
-
-		_, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := createLockTestFile(t)
-		fd, _ := openSessionFD(t, s, path)
-
-		// External holder blocks the session's waiter until after draining begins.
-		ext, err := os.OpenFile(path, os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ext.Close()
-		if err := ofdlock.SetLock(int(ext.Fd()), ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 0, 0, 0), false); err != nil {
-			t.Fatal(err)
-		}
-
-		started, waiterDone := startLockWaiter(s, 1, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0))
-		waitDone(t, started, time.Second, "OFD waiter start")
-		ensureStillBlocked(t, waiterDone, 50*time.Millisecond, "OFD waiter")
-
-		// Hold reliableGroup open after waiter finishes so we can inspect lock
-		// state before clearFDs() closes the handles.
-		keepAlive := make(chan struct{})
-		s.reliableGroup.Go(func() error {
-			<-keepAlive
-			return nil
-		})
-
-		destroyDone := make(chan struct{})
-		go func() {
-			r.destroySession(s)
-			close(destroyDone)
-		}()
-
-		waitUntil(t, 2*time.Second, func() bool {
-			return s.drainingLocks.Load()
-		}, "drainingLocks set")
-
-		// Release external lock; waiter acquires the lock during drain and must
-		// immediately release it before clearFDs() runs.
-		if err := ofdlock.SetLock(int(ext.Fd()), ofdLockInfo(wsfsprotocol.FILELOCK_UNLOCK, 0, 0, 0), false); err != nil {
-			t.Fatal(err)
-		}
-		waitDone(t, waiterDone, 2*time.Second, "OFD waiter exit after external unlock")
-
-		// Even before clearFDs() runs, the newly acquired lock must already be released.
-		assertOFDLockConflict(t, path, false)
-
-		// A new lock request arriving while draining must not acquire a lock either.
-		s.cmdSetFileLock(2, wsfsprotocol.CmdSetFileLockStruct{
-			FD:       fd,
-			FileLock: ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 0, 0),
-		})
-		assertOFDLockConflict(t, path, false)
-
-		close(keepAlive)
-		waitDone(t, destroyDone, 2*time.Second, "session destruction")
-	})
-
-	t.Run("FLOCK", func(t *testing.T) {
-		st := testStorage(t)
-		r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
-		t.Cleanup(r.Stop)
-
-		_, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := createLockTestFile(t)
-		fd, _ := openSessionFD(t, s, path)
-
-		ext, err := os.OpenFile(path, os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ext.Close()
-		if err := setFlock(int(ext.Fd()), wsfsprotocol.FILELOCK_WRITELOCK, false); err != nil {
-			t.Fatal(err)
-		}
-
-		started, waiterDone := startLockWaiter(s, 1, fd, flockInfo(wsfsprotocol.FILELOCK_WRITELOCK))
-		waitDone(t, started, time.Second, "flock waiter start")
-		ensureStillBlocked(t, waiterDone, 50*time.Millisecond, "flock waiter")
-
-		keepAlive := make(chan struct{})
-		s.reliableGroup.Go(func() error {
-			<-keepAlive
-			return nil
-		})
-
-		destroyDone := make(chan struct{})
-		go func() {
-			r.destroySession(s)
-			close(destroyDone)
-		}()
-
-		waitUntil(t, 2*time.Second, func() bool {
-			return s.drainingLocks.Load()
-		}, "drainingLocks set")
-
-		if err := setFlock(int(ext.Fd()), wsfsprotocol.FILELOCK_UNLOCK, false); err != nil {
-			t.Fatal(err)
-		}
-		waitDone(t, waiterDone, 2*time.Second, "flock waiter exit after external unlock")
-
-		// Even before clearFDs() runs, the newly acquired lock must already be released.
-		assertFlockConflict(t, path, false)
-
-		// A new lock request arriving while draining must not acquire a lock either.
-		s.cmdSetFileLock(2, wsfsprotocol.CmdSetFileLockStruct{
-			FD:       fd,
-			FileLock: flockInfo(wsfsprotocol.FILELOCK_WRITELOCK),
-		})
-		assertFlockConflict(t, path, false)
-
-		close(keepAlive)
-		waitDone(t, destroyDone, 2*time.Second, "session destruction")
-	})
-}
-
-func TestDestroySessionExternalHolderKeepsQuotaUntilReleased(t *testing.T) {
-	runCase := func(t *testing.T, domain uint8) {
-		st := testStorage(t)
-		r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 2})
-		t.Cleanup(r.Stop)
-
-		id, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		path := createLockTestFile(t)
-		fd, _ := openSessionFD(t, s, path)
-
-		ext, err := os.OpenFile(path, os.O_RDWR, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer ext.Close()
-
-		var lockReq wsfsprotocol.FileLockInfo
-		if domain == wsfsprotocol.LOCK_DOMAIN_POSIX_OFD {
-			if err := ofdlock.SetLock(int(ext.Fd()), ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 0, 0, 0), false); err != nil {
-				t.Fatal(err)
-			}
-			lockReq = ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0)
-		} else {
-			if err := setFlock(int(ext.Fd()), wsfsprotocol.FILELOCK_WRITELOCK, false); err != nil {
-				t.Fatal(err)
-			}
-			lockReq = flockInfo(wsfsprotocol.FILELOCK_WRITELOCK)
-		}
-
-		started, waiterDone := startLockWaiter(s, 1, fd, lockReq)
-		waitDone(t, started, time.Second, "waiter start")
-		ensureStillBlocked(t, waiterDone, 50*time.Millisecond, "waiter")
-
-		destroyDone := make(chan struct{})
-		go func() {
-			r.destroySession(s)
-			close(destroyDone)
-		}()
-
-		waitUntil(t, 2*time.Second, func() bool {
-			return s.drainingLocks.Load() && r.getSession(id) == nil
-		}, "session entering destruction")
-
-		// While external holder keeps the lock, destruction stays pending and
-		// quota remains occupied.
-		ensureStillBlocked(t, destroyDone, 100*time.Millisecond, "session destruction while external lock held")
-		if s.Lock.TryLock() {
-			s.Lock.Unlock()
-			t.Fatal("destroying session lock was unexpectedly unlocked")
-		}
-		if _, _, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{}); !errors.Is(err, ErrUserSessionLimitReached) {
-			t.Fatalf("alice quota err = %v, want ErrUserSessionLimitReached", err)
-		}
-
-		// Bob can use the remaining global slot, then charlie hits the global limit
-		// because alice's destroying session still occupies 1 global slot.
-		_, sBob, err := r.newSession("bob", 1, st, util.FsIds{}, FeatureOptions{})
-		if err != nil {
-			t.Fatalf("bob session: %v", err)
-		}
-		defer r.destroySession(sBob)
-		if _, _, err := r.newSession("charlie", 1, st, util.FsIds{}, FeatureOptions{}); !errors.Is(err, ErrGlobalSessionLimitReached) {
-			t.Fatalf("charlie quota err = %v, want ErrGlobalSessionLimitReached", err)
-		}
-
-		// Once external holder releases the lock, destruction completes and
-		// alice's quota is freed.
-		if domain == wsfsprotocol.LOCK_DOMAIN_POSIX_OFD {
-			if err := ofdlock.SetLock(int(ext.Fd()), ofdLockInfo(wsfsprotocol.FILELOCK_UNLOCK, 0, 0, 0), false); err != nil {
-				t.Fatal(err)
-			}
-		} else {
-			if err := setFlock(int(ext.Fd()), wsfsprotocol.FILELOCK_UNLOCK, false); err != nil {
-				t.Fatal(err)
-			}
-		}
-
-		waitDone(t, destroyDone, 2*time.Second, "session destruction after external unlock")
-		waitDone(t, waiterDone, time.Second, "waiter exit")
-		waitForSessionRemoval(t, r, id)
-
-		if domain == wsfsprotocol.LOCK_DOMAIN_POSIX_OFD {
-			assertOFDLockConflict(t, path, false)
-		} else {
-			assertFlockConflict(t, path, false)
-		}
-
-		_, sAlice2, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-		if err != nil {
-			t.Fatalf("alice new session after destruction: %v", err)
-		}
-		r.destroySession(sAlice2)
+	// Let the retry worker notify concurrently with takeConn. Whether it
+	// sees the new connection or not, the final result must be available.
+	if err := setFlock(holder, wsfsprotocol.FILELOCK_UNLOCK, false); err != nil {
+		t.Fatal(err)
 	}
-
-	t.Run("OFD", func(t *testing.T) {
-		runCase(t, wsfsprotocol.LOCK_DOMAIN_POSIX_OFD)
-	})
-	t.Run("FLOCK", func(t *testing.T) {
-		runCase(t, wsfsprotocol.LOCK_DOMAIN_FLOCK)
-	})
+	conn := resumeLockSession(t, s)
+	defer hibernateLockSession(t, s, conn)
+	waitUntil(t, 2*time.Second, func() bool { return s.reliable.count() == 1 }, "lock result during resume")
+	checkLockResults(t, s, [2]uint8{1, wsfsprotocol.ErrorOK})
 }
 
 func TestHibernatePreservesLocks(t *testing.T) {
-	st := testStorage(t)
-	r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 2})
-	t.Cleanup(r.Stop)
-
-	id, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := lockTestSession(t)
 	path := createLockTestFile(t)
 	fd, _ := openSessionFD(t, s, path)
 	s.cmdSetFileLock(1, wsfsprotocol.CmdSetFileLockStruct{
@@ -561,135 +193,417 @@ func TestHibernatePreservesLocks(t *testing.T) {
 	})
 	assertOFDLockConflict(t, path, true)
 	assertFlockConflict(t, path, true)
-	// Release the pre-lock so the WebSocket resume handshake can attach.
-	s.Lock.Unlock()
+	waitingFD, _ := openSessionFD(t, s, path)
+	s.cmdSetFileLockCommon(3, waitingFD, flockInfo(wsfsprotocol.FILELOCK_WRITELOCK), true)
+	conn := resumeLockSession(t, s)
+	hibernateLockSession(t, s, conn)
 
-	h := NewHandler(nil, util.FsIds{}, FeatureOptions{}, r)
-	alice := &storage.User{Name: "alice", Storage: st, MaxSessions: 1}
-	served := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		h.ServeHTTP(w, req, alice)
-		close(served)
-	}))
-	t.Cleanup(srv.Close)
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPHeader:   http.Header{"X-Wsfs-Resume": []string{id}},
-		Subprotocols: []string{wsfsprotocol.WSSubprotocol},
-	})
-	if err != nil {
-		t.Fatalf("dial resume: %v", err)
-	}
-	waitDone(t, served, 2*time.Second, "server takeConn")
-
-	// Ungraceful disconnect triggers hibernation rather than destruction.
-	_ = conn.CloseNow()
-	waitUntil(t, 2*time.Second, func() bool {
-		if s.Lock.TryLock() {
-			s.Lock.Unlock()
-			return true
-		}
-		return false
-	}, "session hibernation")
-
-	if s.drainingLocks.Load() {
-		t.Fatal("drainingLocks was set during hibernation")
-	}
 	assertOFDLockConflict(t, path, true)
+	assertFlockConflict(t, path, true)
+	if s.lockWaits.count.Load() != 1 {
+		t.Fatal("lost hibernating waiter")
+	}
+	s.cmdSetFileLockCommon(4, fd, flockInfo(wsfsprotocol.FILELOCK_UNLOCK), false)
+	waitUntil(t, time.Second*2, func() bool { return s.reliable.count() == 4 }, "lock acquired in hibernation")
 	assertFlockConflict(t, path, true)
 
 	// Clean up by destroying the hibernated session.
-	s.Lock.Lock()
-	r.destroySession(s)
+	s.registry.destroySession(s)
 	assertOFDLockConflict(t, path, false)
 	assertFlockConflict(t, path, false)
 }
 
-func TestConcurrentCloseFDWithFlockDrainDoesNotUnlockReusedFD(t *testing.T) {
-	st := testStorage(t)
+func lockTestSession(t *testing.T) *session {
+	t.Helper()
 	r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
 	t.Cleanup(r.Stop)
-
-	_, s, err := r.newSession("alice", 1, st, util.FsIds{}, FeatureOptions{})
+	_, s, err := r.newSession("alice", 1, testStorage(t), util.FsIds{}, FeatureOptions{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { r.destroySession(s) })
+	return s
+}
 
-	pathA := createLockTestFile(t)
-	pathB := createLockTestFile(t)
-
-	extA, err := os.OpenFile(pathA, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
+func checkLockResults(t *testing.T, s *session, want ...[2]uint8) {
+	t.Helper()
+	got := decodeBodies(t, s.reliable.read(1<<20))
+	if len(got) != len(want) {
+		t.Fatalf("results %v, want %v", got, want)
 	}
-	defer extA.Close()
-	if err := setFlock(int(extA.Fd()), wsfsprotocol.FILELOCK_WRITELOCK, false); err != nil {
-		t.Fatal(err)
-	}
-
-	fdA, rawFD := openSessionFD(t, s, pathA)
-
-	// Start a blocking flock waiter on fdA (underlying OS descriptor rawFD).
-	started, waiterDone := startLockWaiter(s, 1, fdA, flockInfo(wsfsprotocol.FILELOCK_WRITELOCK))
-	waitDone(t, started, time.Second, "flock waiter start")
-	ensureStillBlocked(t, waiterDone, 50*time.Millisecond, "flock waiter on fileA")
-
-	// Concurrently close fdA via cmdClose (runs on cmdGroup) while the waiter
-	// is still blocked inside flock(rawFD, LOCK_EX).
-	var closeWG sync.WaitGroup
-	closeWG.Add(1)
-	s.cmdGroup.Go(func() error {
-		defer closeWG.Done()
-		s.cmdClose(2, wsfsprotocol.CmdCloseStruct{FD: fdA})
-		return nil
-	})
-	closeWG.Wait()
-
-	// Reuse the exact OS descriptor number rawFD for an unrelated fileB and
-	// hold an exclusive flock on fileB through it.
-	fileB, err := os.OpenFile(pathB, os.O_RDWR, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if int(fileB.Fd()) != rawFD {
-		if err := unix.Dup2(int(fileB.Fd()), rawFD); err != nil {
-			_ = fileB.Close()
-			t.Fatalf("dup2 to reuse fd %d: %v", rawFD, err)
+	for i, w := range want {
+		if len(got[i]) < 2 || got[i][0] != w[0] || got[i][1] != w[1] {
+			t.Fatalf("result %d = %v, want %v", i, got[i], w)
 		}
-		_ = fileB.Close()
-		defer syscall.Close(rawFD)
-	} else {
-		defer fileB.Close()
 	}
-	if err := setFlock(rawFD, wsfsprotocol.FILELOCK_WRITELOCK, false); err != nil {
-		t.Fatalf("lock reused fd for fileB: %v", err)
+}
+
+func TestDestroySessionCancelsLockWaits(t *testing.T) {
+	for _, domain := range []string{"OFD", "flock"} {
+		for _, holder := range []string{"same", "external"} {
+			t.Run(domain+"/"+holder, func(t *testing.T) {
+				s := lockTestSession(t)
+				r := s.registry
+				path := createLockTestFile(t)
+				h := s
+				if holder == "external" {
+					h = lockTestSession(t)
+				}
+				holderFD, _ := openSessionFD(t, h, path)
+				info := func(i uint64) wsfsprotocol.FileLockInfo {
+					if domain == "flock" {
+						return flockInfo(wsfsprotocol.FILELOCK_WRITELOCK)
+					}
+					return ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, i, 0, 0)
+				}
+				h.cmdSetFileLockCommon(1, holderFD, info(1), false)
+				var wg sync.WaitGroup
+				for i := range 8 {
+					fd, _ := openSessionFD(t, s, path)
+					wg.Go(func() {
+						s.cmdSetFileLockWait(uint8(i+2), wsfsprotocol.CmdSetFileLockWaitStruct{FD: fd, FileLock: info(uint64(i + 2))})
+					})
+				}
+				wg.Wait()
+				if n := s.lockWaits.count.Load(); n != 8 {
+					t.Fatalf("pending = %d", n)
+				}
+				done := make(chan struct{})
+				go func() { r.destroySession(s); close(done) }()
+				waitDone(t, done, time.Second, "session destruction")
+				waitForSessionRemoval(t, r, s.Id)
+				if domain == "flock" {
+					assertFlockConflict(t, path, h != s)
+				} else {
+					assertOFDLockConflict(t, path, h != s)
+				}
+				_, next, err := r.newSession("alice", 1, s.storage, util.FsIds{}, FeatureOptions{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				r.destroySession(next)
+			})
+		}
 	}
-	assertFlockConflict(t, pathB, true)
+}
 
-	// Begin permanent session destruction.
-	destroyDone := make(chan struct{})
-	go func() {
-		r.destroySession(s)
-		close(destroyDone)
-	}()
+func TestLockWaitQueueLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		path := createLockTestFile(t)
+		holder, _ := openSessionFD(t, s, path)
+		fd, _ := openSessionFD(t, s, path)
+		lock := flockInfo(wsfsprotocol.FILELOCK_WRITELOCK)
+		s.cmdSetFileLockCommon(1, holder, lock, false)
+		s.cmdSetFileLockCommon(2, fd, lock, false)
+		if s.lockWaits.incoming != nil {
+			t.Fatal("nonblocking conflict started worker")
+		}
+		for i := range defaultLockWaitLimit {
+			s.cmdSetFileLockCommon(uint8(i+10), fd, lock, true)
+		}
+		synctest.Wait()
+		s.cmdSetFileLockCommon(3, fd, lock, true)
+		// A full queue does not prevent a successful first attempt or an unlock.
+		s.cmdSetFileLockCommon(4, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0), true)
+		s.cmdSetFileLockCommon(5, holder, flockInfo(wsfsprotocol.FILELOCK_UNLOCK), false)
+		want := [][2]uint8{{1, 0}, {2, wsfsprotocol.ErrorLockConflict}, {3, wsfsprotocol.ErrorBusy}, {4, 0}, {5, 0}}
+		checkLockResults(t, s, want...)
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		for i := range defaultLockWaitLimit {
+			want = append(want, [2]uint8{uint8(i + 10), 0})
+		}
+		checkLockResults(t, s, want...)
+		if s.lockWaits.count.Load() != 0 {
+			t.Fatal("queue did not drain")
+		}
+	})
+}
 
-	waitUntil(t, 2*time.Second, func() bool {
-		return s.drainingLocks.Load()
-	}, "drainingLocks set")
+func TestLargeLockWaitLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		s.lockWaitOpts.limit = 4097
+		for range 4097 {
+			if !s.queueLockWait(lockWaiter{}) {
+				t.Fatal("unexpected lock wait rejection")
+			}
+		}
+		synctest.Wait()
+		if n := s.lockWaits.count.Load(); n != 4097 {
+			t.Fatalf("pending = %d, want 4097", n)
+		}
+	})
+}
 
-	// Release extA so the waiter wakes up with err == nil on fileA's old
-	// description. Because fdA is no longer in s.fds, it must NOT unlock
-	// rawFD (which now refers to fileB).
-	if err := setFlock(int(extA.Fd()), wsfsprotocol.FILELOCK_UNLOCK, false); err != nil {
-		t.Fatal(err)
+func TestLockWaitGenerations(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		path := createLockTestFile(t)
+		fd, _ := openSessionFD(t, s, path)
+		set := func(mark uint8, owner uint64, start uint64, typ uint8) {
+			s.cmdSetFileLockCommon(mark, fd, ofdLockInfo(typ, owner, start, 1), true)
+			synctest.Wait()
+		}
+		advance := func(d time.Duration) { time.Sleep(d); synctest.Wait() }
+		const write = wsfsprotocol.FILELOCK_WRITELOCK
+		const unlock = wsfsprotocol.FILELOCK_UNLOCK
+		set(1, 1, 0, write)
+		set(2, 2, 0, write)
+		// 1+2+4+8+16+32+15*64 = 1023 ms to enter the slow generation.
+		advance(1023 * time.Millisecond)
+		set(3, 1, 0, unlock)
+		set(4, 1, 1, write)
+		set(5, 3, 1, write)
+		set(6, 1, 1, unlock)
+		want := [][2]uint8{{1, 0}, {3, 0}, {4, 0}, {6, 0}}
+		checkLockResults(t, s, want...)
+		advance(time.Millisecond)
+		want = append(want, [2]uint8{5, 0})
+		checkLockResults(t, s, want...)
+		advance(998 * time.Millisecond)
+		checkLockResults(t, s, want...)
+		advance(time.Millisecond)
+		want = append(want, [2]uint8{2, 0})
+		checkLockResults(t, s, want...)
+		// After idle the next waiter starts at 1 ms again.
+		advance(time.Hour)
+		set(7, 4, 0, write)
+		set(8, 2, 0, unlock)
+		advance(time.Millisecond)
+		checkLockResults(t, s, append(want, [2]uint8{8, 0}, [2]uint8{7, 0})...)
+	})
+}
+
+func TestLockWaitKeepsOFDHandleAcrossUnlock(t *testing.T) {
+	s := lockTestSession(t)
+	path := createLockTestFile(t)
+	fd, raw := openSessionFD(t, s, path)
+	set := func(mark uint8, owner uint64, typ uint8) {
+		s.cmdSetFileLockCommon(mark, fd, ofdLockInfo(typ, owner, 0, 0), true)
 	}
+	// Owner 2 already holds a disjoint range on the same handle.
+	s.cmdSetFileLockCommon(9, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 1, 1), false)
+	s.cmdSetFileLockCommon(1, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 1), false)
+	set(2, 2, wsfsprotocol.FILELOCK_WRITELOCK)
+	key, h, ok := s.borrowLockHandle(raw, 2)
+	if !ok {
+		t.Fatal("missing owner handle")
+	}
+	s.releaseLockHandle(key, h)
+	set(3, 2, wsfsprotocol.FILELOCK_UNLOCK)
+	if current, _ := s.lockHandles.Load(key); current != h {
+		t.Fatal("whole-file unlock retired a waiting owner's handle")
+	}
+	set(4, 1, wsfsprotocol.FILELOCK_UNLOCK)
+	waitUntil(t, 2*time.Second, func() bool { return s.reliable.count() == 5 }, "OFD retry")
+	assertOFDLockConflict(t, path, true)
+	set(5, 2, wsfsprotocol.FILELOCK_UNLOCK)
+	assertOFDLockConflict(t, path, false)
+}
 
-	waitDone(t, waiterDone, 2*time.Second, "flock waiter exit")
-	waitDone(t, destroyDone, 2*time.Second, "session destruction")
+func TestOFDWaitAfterChmod(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		path := createLockTestFile(t)
+		fd, raw := openSessionFD(t, s, path)
+		s.cmdSetFileLockCommon(1, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0), false)
+		s.cmdSetFileLockCommon(2, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 0, 0), true)
+		synctest.Wait()
+		key, h, ok := s.borrowLockHandle(raw, 2)
+		if !ok {
+			t.Fatal("waiter did not retain its first handle")
+		}
+		s.releaseLockHandle(key, h)
+		if err := os.Chmod(path, 0); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		checkLockResults(t, s, [2]uint8{1, 0})
+		s.cmdSetFileLockCommon(3, fd, ofdLockInfo(wsfsprotocol.FILELOCK_UNLOCK, 1, 0, 0), false)
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		checkLockResults(t, s, [2]uint8{1, 0}, [2]uint8{3, 0}, [2]uint8{2, 0})
+		if current, _ := s.lockHandles.Load(key); current != h {
+			t.Fatal("retry replaced the original handle")
+		}
+		s.cmdSetFileLockCommon(4, fd, ofdLockInfo(wsfsprotocol.FILELOCK_UNLOCK, 2, 0, 0), false)
+		if _, ok := s.lockHandles.Load(key); ok {
+			t.Fatal("handle retained after successful wait and unlock")
+		}
+	})
+}
 
-	// fileB's lock on the reused FD must remain intact.
-	assertFlockConflict(t, pathB, true)
+func TestCloseSharedOFDWaiters(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		path := createLockTestFile(t)
+		holder, raw := openSessionFD(t, s, path)
+		first, _ := openSessionFD(t, s, path)
+		second, _ := openSessionFD(t, s, path)
+		s.cmdSetFileLockCommon(1, holder, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0), false)
+		lock := ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 0, 0)
+		s.cmdSetFileLockCommon(2, first, lock, true)
+		s.cmdSetFileLockCommon(3, second, lock, true)
+		synctest.Wait()
+		key, h, ok := s.borrowLockHandle(raw, 2)
+		if !ok {
+			t.Fatal("missing shared handle")
+		}
+		s.releaseLockHandle(key, h)
+		s.cmdClose(4, wsfsprotocol.CmdCloseStruct{FD: first})
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		checkLockResults(t, s, [2]uint8{1, 0}, [2]uint8{2, wsfsprotocol.ErrorInvalidFD})
+		if current, _ := s.lockHandles.Load(key); current != h {
+			t.Fatal("first close retired the second waiter's handle")
+		}
+		s.cmdClose(5, wsfsprotocol.CmdCloseStruct{FD: second})
+		time.Sleep(2 * time.Millisecond)
+		synctest.Wait()
+		checkLockResults(t, s, [2]uint8{1, 0}, [2]uint8{2, wsfsprotocol.ErrorInvalidFD}, [2]uint8{3, wsfsprotocol.ErrorInvalidFD})
+		if _, ok := s.lockHandles.Load(key); ok {
+			t.Fatal("last canceled wait retained an unlocked handle")
+		}
+	})
+}
+
+func TestDestroyClosesReferencedOFDHandle(t *testing.T) {
+	s := lockTestSession(t)
+	path := createLockTestFile(t)
+	fd, _ := openSessionFD(t, s, path)
+	// Owner 2 holds byte 1 while waiting for byte 0 on the same description.
+	s.cmdSetFileLockCommon(1, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 1), false)
+	s.cmdSetFileLockCommon(2, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 1, 1), false)
+	s.cmdSetFileLockCommon(3, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 0, 1), true)
+	checkLockResults(t, s, [2]uint8{1, 0}, [2]uint8{2, 0})
+	s.registry.destroySession(s)
+	assertOFDLockConflict(t, path, false)
+}
+
+func TestCloseDuringLockWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		path := createLockTestFile(t)
+		other := createLockTestFile(t)
+		holder, _ := openSessionFD(t, s, path)
+		fd, raw := openSessionFD(t, s, path)
+		lock := flockInfo(wsfsprotocol.FILELOCK_WRITELOCK)
+		s.cmdSetFileLockCommon(1, holder, lock, false)
+		s.cmdSetFileLockCommon(2, fd, lock, true)
+		synctest.Wait()
+		s.cmdClose(3, wsfsprotocol.CmdCloseStruct{FD: fd})
+		_, newRaw := openSessionFD(t, s, other)
+		if raw != newRaw {
+			t.Log("OS did not reuse descriptor")
+		}
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		checkLockResults(t, s, [2]uint8{1, 0}, [2]uint8{2, wsfsprotocol.ErrorInvalidFD})
+		assertFlockConflict(t, other, false)
+	})
+}
+
+// A stream of new fast waiters must neither retry slow locks early nor push
+// the next slow scan back indefinitely.
+func TestSlowLockWaitWithContinuousArrivals(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		path := createLockTestFile(t)
+		fd, _ := openSessionFD(t, s, path)
+		set := func(mark uint8, owner uint64, start uint64, typ uint8) {
+			s.cmdSetFileLockCommon(mark, fd, ofdLockInfo(typ, owner, start, 1), true)
+			synctest.Wait()
+		}
+		set(1, 1, 0, wsfsprotocol.FILELOCK_WRITELOCK)
+		set(2, 2, 0, wsfsprotocol.FILELOCK_WRITELOCK)
+		time.Sleep(1023 * time.Millisecond)
+		synctest.Wait()
+		set(3, 1, 0, wsfsprotocol.FILELOCK_UNLOCK)
+		set(4, 1, 1, wsfsprotocol.FILELOCK_WRITELOCK)
+		for i := range 20 {
+			set(uint8(10+i), 3, 1, wsfsprotocol.FILELOCK_WRITELOCK)
+			time.Sleep(50 * time.Millisecond)
+			synctest.Wait()
+			if i < 19 && s.reliable.count() != 3 {
+				t.Fatal("slow waiter ran early")
+			}
+		}
+		time.Sleep(lockRetryMax)
+		synctest.Wait()
+		checkLockResults(t, s, [2]uint8{1, 0}, [2]uint8{3, 0}, [2]uint8{4, 0}, [2]uint8{2, 0})
+	})
+}
+
+func TestConcurrentLockWaitAdmission(t *testing.T) {
+	s := lockTestSession(t)
+	path := createLockTestFile(t)
+	fd, raw := openSessionFD(t, s, path)
+	req := func(owner uint64) wsfsprotocol.FileLockInfo {
+		return ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, owner, 0, 0)
+	}
+	s.cmdSetFileLockCommon(1, fd, req(1), false)
+	var wg sync.WaitGroup
+	for i := range 2 * defaultLockWaitLimit {
+		wg.Go(func() {
+			s.cmdSetFileLockCommon(uint8(i+2), fd, req(uint64(i+2)), true)
+		})
+	}
+	wg.Wait()
+	if n := s.lockWaits.count.Load(); n != defaultLockWaitLimit {
+		t.Fatalf("pending = %d", n)
+	}
+	results := decodeBodies(t, s.reliable.read(1<<20))
+	if len(results) != 1+defaultLockWaitLimit {
+		t.Fatalf("unexpected result count %d", len(results))
+	}
+	for _, body := range results[1:] {
+		if body[1] != wsfsprotocol.ErrorBusy {
+			t.Fatalf("unexpected response %v", body)
+		}
+		if _, _, ok := s.borrowLockHandle(raw, uint64(body[0])); ok {
+			t.Fatalf("rejected owner %d still has an open handle", body[0])
+		}
+	}
+}
+
+func TestLockWaitConfigSnapshot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		r := NewSessionRegistry(config.WSFS{LockWaitLimit: 1, LockSlowThresholdMs: 3, LockSlowIntervalMs: 100})
+		t.Cleanup(r.Stop)
+		create := func() *session {
+			_, s, err := r.newSession("alice", 0, testStorage(t), util.FsIds{}, FeatureOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { r.destroySession(s) })
+			return s
+		}
+		s := create()
+		// Reload before the first conflict lazily starts the worker.
+		r.Reconfigure(config.WSFS{})
+		if got := create().lockWaitOpts; got != (lockWaitOptions{limit: 64, slowThreshold: time.Second, slowInterval: time.Second}) {
+			t.Fatalf("new session did not receive defaults: %+v", got)
+		}
+		path := createLockTestFile(t)
+		holder, _ := openSessionFD(t, s, path)
+		fd, _ := openSessionFD(t, s, path)
+		lock := flockInfo(wsfsprotocol.FILELOCK_WRITELOCK)
+		s.cmdSetFileLockCommon(1, holder, lock, false)
+		s.cmdSetFileLockCommon(2, fd, lock, true)
+		s.cmdSetFileLockCommon(3, fd, lock, true)
+		synctest.Wait()
+		time.Sleep(3 * time.Millisecond)
+		synctest.Wait()
+		s.cmdSetFileLockCommon(4, holder, flockInfo(wsfsprotocol.FILELOCK_UNLOCK), false)
+		want := [][2]uint8{{1, 0}, {3, wsfsprotocol.ErrorBusy}, {4, 0}}
+		time.Sleep(99 * time.Millisecond)
+		synctest.Wait()
+		checkLockResults(t, s, want...)
+		time.Sleep(time.Millisecond)
+		synctest.Wait()
+		checkLockResults(t, s, append(want, [2]uint8{2, 0})...)
+	})
 }

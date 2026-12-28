@@ -185,7 +185,10 @@ func (s *session) cmdOpen(clientMark uint8, req wsfsprotocol.CmdOpenStruct) {
 
 func (s *session) cmdClose(clientMark uint8, req wsfsprotocol.CmdCloseStruct) {
 
-	rsfd, ok := s.fds.Load(req.FD)
+	// Once removed, no new lock attempt can use this descriptor.
+	s.lockFDGuard.Lock()
+	rsfd, ok := s.fds.LoadAndDelete(req.FD)
+	s.lockFDGuard.Unlock()
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
@@ -196,7 +199,6 @@ func (s *session) cmdClose(clientMark uint8, req wsfsprotocol.CmdCloseStruct) {
 	// when close() return EINTR. Linux and AIX typically close the file
 	// descriptor despite interruption, whereas HPUX may keep the descriptor
 	// open.
-	s.fds.Delete(req.FD)
 	err := syscall.Close(int(sfd))
 
 	if err != nil {

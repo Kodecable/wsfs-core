@@ -26,8 +26,11 @@ type WSFS struct {
 	InsecureSessionIdMathRand bool
 	EnableLink                bool
 	AllowedXAttrPrefix        []string
-	MaxSessions               int
-	DefaultUserMaxSessions    int
+	MaxSessions               uint32
+	DefaultUserMaxSessions    uint32
+	LockWaitLimit             uint32
+	LockSlowThresholdMs       uint32
+	LockSlowIntervalMs        uint32
 }
 
 type Listener struct {
@@ -60,14 +63,14 @@ type User struct {
 	SecretHash  string
 	ReadOnly    bool
 	Storage     string
-	MaxSessions *int
+	MaxSessions *uint32
 }
 
 type AnonymousUser struct {
 	Enable      bool
 	ReadOnly    bool
 	Storage     string
-	MaxSessions *int
+	MaxSessions *uint32
 }
 
 type Storage struct {

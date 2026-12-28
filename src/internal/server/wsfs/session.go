@@ -61,7 +61,10 @@ type session struct {
 	// reference counts and the map itself.
 	lockHandlesMu sync.Mutex
 	lockHandles   sync.Map
-	drainingLocks atomic.Bool
+	lockFDGuard   sync.RWMutex // protects individual lock operations against Close
+	lockWaitOpts  lockWaitOptions
+	lockWaits     lockWaitQueue
+	lockWaitDone  chan struct{}
 
 	cmdGroup      errgroup.Group
 	reliableGroup errgroup.Group
@@ -70,14 +73,15 @@ type session struct {
 
 func newSession(registry *SessionRegistry, id string, username string, storage *storage.Storage, fsIds util.FsIds, featureOpts FeatureOptions) *session {
 	s := &session{
-		Id:          id,
-		Username:    username,
-		registry:    registry,
-		storage:     storage,
-		fsIds:       fsIds,
-		featureOpts: featureOpts,
-		fastBuffers: make(chan []byte, sessionFastBuffer),
-		reliable:    newReliableRing(),
+		Id:           id,
+		Username:     username,
+		registry:     registry,
+		storage:      storage,
+		fsIds:        fsIds,
+		featureOpts:  featureOpts,
+		fastBuffers:  make(chan []byte, sessionFastBuffer),
+		reliable:     newReliableRing(),
+		lockWaitDone: make(chan struct{}),
 	}
 	s.cmdGroup.SetLimit(64)
 	for range cap(s.fastBuffers) {
@@ -107,9 +111,11 @@ func (s *session) newFD(sfd sfd_t) uint32 {
 
 func (s *session) takeConn(conn *websocket.Conn, remoteAddr string) {
 	conn.SetReadLimit(int64(wsfsprotocol.MaxCommandLength))
+	s.writeLock.Lock()
 	s.conn = conn
 	s.remoteAddr = remoteAddr
 	s.connCtx, s.connCtxCancel = context.WithCancel(context.Background())
+	s.writeLock.Unlock()
 	go s.readLoop(conn)
 }
 

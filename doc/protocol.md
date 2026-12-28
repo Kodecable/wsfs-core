@@ -1,7 +1,7 @@
 # WSFS Protocol Specification
 
 **Status:** draft. Not yet final.
-**Wire version:** `WSFS/draft.11`
+**Wire version:** `WSFS/draft.12`
 
 This document specifies the WebSocket Filesystem (WSFS) protocol: a path-based
 remote file access protocol carried over WebSocket, intended for lightweight
@@ -22,7 +22,7 @@ Mount clients translate WSFS calls into their native interface, and vice versa.
 
 - The connection is a WebSocket connection (RFC 6455). Only binary messages
   are used.
-- The client must request the `WSFS/draft.11` subprotocol in
+- The client must request the `WSFS/draft.12` subprotocol in
   `Sec-WebSocket-Protocol`; the server must select it. The subprotocol is the
   only version negotiation. Versions are not compatible: a peer that does not
   see its own version must refuse the connection.
@@ -329,11 +329,13 @@ with timestamp validity above them. Reserved bits must be `0`.
 | Name | Type | Meaning |
 | --- | --- | --- |
 | `Type` | `u8` (`FILELOCK_UNLOCK` 0, `FILELOCK_READLOCK` 1, `FILELOCK_WRITELOCK` 2) | Lock type |
-| `Whence` | `u8` (`SeekFlag`) | Base of `Start` |
-| `Start` | `u64` | First byte of the range |
-| `Size` | `u64` | Length of the range; 0 means to the end of the file |
+| `Start` | `u64` | Absolute byte offset from the beginning of the file |
+| `Size` | `u64` | Range length in bytes. Zero extends through EOF, including future growth. |
 | `Owner` | `u64` | lock owner, chosen by the client; opaque to the server |
 | `Domain` | `u8` | lock domain: `LOCK_DOMAIN_POSIX_OFD` 0, `LOCK_DOMAIN_FLOCK` 1 |
+
+In the `POSIX_OFD` domain, `Start` and `Size` may each be zero independently.
+In the `FLOCK` domain, both `Start` and `Size` must be zero.
 
 Locks are keyed by the pair `(Domain, Owner)`:
 
@@ -559,7 +561,11 @@ Request: `u32 fd`, `FileLockInfo lock`
 
 Reliable-response command (section 5.2.5). Blocks on the server; it may still be
 blocked when the connection is lost, and its result is appended to the channel
-when it completes. Final payload: empty.
+when it completes. The server may limit the number of pending lock waits.
+If a request would exceed that limit, it completes with `ErrorBusy`.
+If `CmdClose` closes the same descriptor while the request is pending,
+the outcome of `CmdSetFileLockWait` is unspecified.
+Final payload: empty.
 
 ### CmdLink (29)
 
@@ -727,3 +733,9 @@ features and no backward compatibility between drafts.
 - New code `ErrorFileTooBig` (24) for `EFBIG`: an operation that exceeds the
   maximum file size no longer collapses into `ErrorUnknown` (`EIO`).
 - The subprotocol string changed from `WSFS/draft.10` to `WSFS/draft.11`.
+
+## Appendix: changes in draft.12
+
+- `FileLockInfo` no longer carries `Whence`. All record lock offsets are
+  absolute. This changes both lock requests and the `CmdGetFileLock` result.
+- The subprotocol string changed from `WSFS/draft.11` to `WSFS/draft.12`.

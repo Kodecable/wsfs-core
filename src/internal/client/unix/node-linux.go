@@ -47,10 +47,9 @@ func wholeFileLockToProtocol(fileLock *fuse.FileLock) (wsfsprotocol.FileLockInfo
 		return wsfsprotocol.FileLockInfo{}, false
 	}
 	return wsfsprotocol.FileLockInfo{
-		Type:   lockType,
-		Whence: wsfsprotocol.WHENCE_SET,
-		Start:  0,
-		Size:   0,
+		Type:  lockType,
+		Start: 0,
+		Size:  0,
 	}, true
 }
 
@@ -184,7 +183,6 @@ func (n *fsNode) takeOwners(fd uint32) []uint64 {
 func (n *fsNode) releaseOwner(fd uint32, owner uint64) {
 	lock := wsfsprotocol.FileLockInfo{
 		Type:   wsfsprotocol.FILELOCK_UNLOCK,
-		Whence: wsfsprotocol.WHENCE_SET,
 		Owner:  owner,
 		Domain: wsfsprotocol.LOCK_DOMAIN_POSIX_OFD,
 	}

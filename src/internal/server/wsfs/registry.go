@@ -23,22 +23,24 @@ var (
 )
 
 type SessionRegistry struct {
-	mu          sync.RWMutex
-	idSource    sessionIdSource
-	maxSessions int
-	sessions    map[string]*session // nil reserves the ID and quota during destruction
-	userCounts  map[string]int
-	ctx         context.Context
+	mu           sync.RWMutex
+	idSource     sessionIdSource
+	maxSessions  uint32
+	lockWaitOpts lockWaitOptions
+	sessions     map[string]*session // nil reserves the ID and quota during destruction
+	userCounts   map[string]uint32
+	ctx          context.Context
 
 	stop context.CancelFunc
 }
 
 func NewSessionRegistry(c config.WSFS) *SessionRegistry {
 	r := &SessionRegistry{
-		idSource:    setupSessionIdSource(c),
-		maxSessions: c.MaxSessions,
-		sessions:    make(map[string]*session),
-		userCounts:  make(map[string]int),
+		idSource:     setupSessionIdSource(c),
+		maxSessions:  c.MaxSessions,
+		lockWaitOpts: newLockWaitOptions(c),
+		sessions:     make(map[string]*session),
+		userCounts:   make(map[string]uint32),
 	}
 	r.ctx, r.stop = context.WithCancel(context.Background())
 	return r
@@ -48,6 +50,7 @@ func (r *SessionRegistry) Reconfigure(c config.WSFS) {
 	r.mu.Lock()
 	r.idSource = setupSessionIdSource(c)
 	r.maxSessions = c.MaxSessions
+	r.lockWaitOpts = newLockWaitOptions(c)
 	r.mu.Unlock()
 }
 
@@ -100,8 +103,8 @@ func (r *SessionRegistry) getSession(id string) *session {
 	return s
 }
 
-func (r *SessionRegistry) checkLimitsLocked(username string, userMaxSessions int) error {
-	if r.maxSessions > 0 && len(r.sessions) >= r.maxSessions {
+func (r *SessionRegistry) checkLimitsLocked(username string, userMaxSessions uint32) error {
+	if r.maxSessions > 0 && uint64(len(r.sessions)) >= uint64(r.maxSessions) {
 		return ErrGlobalSessionLimitReached
 	}
 	if userMaxSessions > 0 && r.userCounts[username] >= userMaxSessions {
@@ -110,7 +113,7 @@ func (r *SessionRegistry) checkLimitsLocked(username string, userMaxSessions int
 	return nil
 }
 
-func (r *SessionRegistry) newSession(username string, userMaxSessions int, storage *storage.Storage, fsIds util.FsIds, featureOpts FeatureOptions) (string, *session, error) {
+func (r *SessionRegistry) newSession(username string, userMaxSessions uint32, storage *storage.Storage, fsIds util.FsIds, featureOpts FeatureOptions) (string, *session, error) {
 	var s *session
 	for {
 		r.mu.RLock()
@@ -146,6 +149,8 @@ func (r *SessionRegistry) newSession(username string, userMaxSessions int, stora
 			r.mu.Unlock()
 			continue
 		}
+		// Snapshot the current policy once, including for sessions resumed after reload.
+		s.lockWaitOpts = r.lockWaitOpts
 		r.sessions[id] = s
 		r.userCounts[username]++
 		r.mu.Unlock()
@@ -174,14 +179,9 @@ func (r *SessionRegistry) destroySession(s *session) {
 		close(warned)
 	})
 
-	// Finish ordinary I/O and stabilize the FD table before unlocking.
+	// Stop retries even if another process holds the conflicting lock.
+	close(s.lockWaitDone)
 	_ = s.cmdGroup.Wait()
-
-	// Publish draining BEFORE releasing any locks. Otherwise a waiter could
-	// wake during the sweep, acquire an already visited lock and keep it,
-	// leaving another waiter blocked forever in reliableGroup.Wait.
-	s.drainingLocks.Store(true)
-	s.releaseAllLocks()
 	_ = s.reliableGroup.Wait()
 	s.clearFDs()
 

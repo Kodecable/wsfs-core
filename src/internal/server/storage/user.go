@@ -6,5 +6,5 @@ type User struct {
 
 	ReadOnly    bool
 	Storage     *Storage
-	MaxSessions int
+	MaxSessions uint32
 }

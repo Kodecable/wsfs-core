@@ -38,7 +38,6 @@ type Dirent struct {
 
 type FileLockInfo struct {
 	Type   uint8
-	Whence uint8
 	Start  uint64
 	Size   uint64
 	Owner  uint64

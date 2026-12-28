@@ -160,3 +160,24 @@ func TestFileInfoDirentRoundtrip(t *testing.T) {
 		t.Fatalf("Dirent roundtrip = %+v, want %+v", decodedDirent, d)
 	}
 }
+
+func TestFileLockInfoWire(t *testing.T) {
+	for _, lock := range []FileLockInfo{
+		{Type: FILELOCK_WRITELOCK, Start: 0, Size: 4096, Owner: 7},
+		{Type: FILELOCK_READLOCK, Start: 4096, Size: 0, Owner: 8},
+		{Type: FILELOCK_UNLOCK, Domain: LOCK_DOMAIN_FLOCK, Owner: 9},
+	} {
+		want := appendLE64([]byte{lock.Type}, lock.Start)
+		want = appendLE64(want, lock.Size)
+		want = appendLE64(want, lock.Owner)
+		want = append(want, lock.Domain)
+		got, _, err := appendFileLockInfo(lock, nil)
+		if err != nil || !bytes.Equal(got, want) || GetFileLockInfoRequiredSize(lock) != len(want) {
+			t.Fatalf("encoded %x, want %x, err %v", got, want, err)
+		}
+		var decoded FileLockInfo
+		if err := ReadFileLockInfoFromReader(&decoded, bytes.NewReader(want)); err != nil || decoded != lock {
+			t.Fatalf("decoded %+v, want %+v, err %v", decoded, lock, err)
+		}
+	}
+}

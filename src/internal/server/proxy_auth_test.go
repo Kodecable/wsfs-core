@@ -144,6 +144,7 @@ func TestProxyAuthHeaderValidation(t *testing.T) {
 		{"empty_readonly", "alice", dir, "", "0"},
 		{"invalid_max_sessions", "alice", dir, "false", "abc"},
 		{"negative_max_sessions", "alice", dir, "false", "-1"},
+		{"overflow_max_sessions", "alice", dir, "false", "4294967296"},
 	}
 
 	for _, tc := range invalidCases {

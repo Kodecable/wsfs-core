@@ -31,10 +31,9 @@ func openTempFile(t *testing.T) (*os.File, *os.File) {
 
 func testLock(typ uint8, start, size uint64) wsfsprotocol.FileLockInfo {
 	return wsfsprotocol.FileLockInfo{
-		Type:   typ,
-		Whence: wsfsprotocol.WHENCE_SET,
-		Start:  start,
-		Size:   size,
+		Type:  typ,
+		Start: start,
+		Size:  size,
 	}
 }
 

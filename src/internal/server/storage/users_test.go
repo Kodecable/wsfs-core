@@ -6,10 +6,6 @@ import (
 	"wsfs-core/internal/server/config"
 )
 
-func intPtr(v int) *int {
-	return &v
-}
-
 func TestNewUsersMaxSessionsResolution(t *testing.T) {
 	dir := t.TempDir()
 	conf := config.Server{
@@ -22,8 +18,8 @@ func TestNewUsersMaxSessionsResolution(t *testing.T) {
 		},
 		Users: []config.User{
 			{Name: "inherited", Storage: "main"},
-			{Name: "custom", Storage: "main", MaxSessions: intPtr(2)},
-			{Name: "unlimited", Storage: "main", MaxSessions: intPtr(0)},
+			{Name: "custom", Storage: "main", MaxSessions: new(uint32(2))},
+			{Name: "unlimited", Storage: "main", MaxSessions: new(uint32(0))},
 		},
 		Anonymous: config.AnonymousUser{
 			Enable:  true,
@@ -52,7 +48,7 @@ func TestNewUsersMaxSessionsResolution(t *testing.T) {
 		t.Errorf("anonymous.MaxSessions = %d, want 4", got)
 	}
 
-	conf.Anonymous.MaxSessions = intPtr(0)
+	conf.Anonymous.MaxSessions = new(uint32(0))
 	_, anon, err = NewUsers(conf, "anonymous")
 	if err != nil {
 		t.Fatalf("NewUsers with anonymous override: %v", err)
@@ -60,36 +56,6 @@ func TestNewUsersMaxSessionsResolution(t *testing.T) {
 	if got := anon.MaxSessions; got != 0 {
 		t.Errorf("anonymous.MaxSessions override = %d, want 0", got)
 	}
-}
-
-func TestNewUsersRejectsNegativeMaxSessions(t *testing.T) {
-	dir := t.TempDir()
-	base := func() config.Server {
-		return config.Server{
-			Storages: []config.Storage{{Id: "main", Path: dir}},
-			Users:    []config.User{{Name: "alice", Storage: "main"}},
-		}
-	}
-
-	t.Run("negative user override", func(t *testing.T) {
-		c := base()
-		c.Users[0].MaxSessions = intPtr(-1)
-		if _, _, err := NewUsers(c, "anonymous"); err == nil {
-			t.Fatal("expected error for negative user MaxSessions")
-		}
-	})
-
-	t.Run("negative anonymous override", func(t *testing.T) {
-		c := base()
-		c.Anonymous = config.AnonymousUser{
-			Enable:      true,
-			Storage:     "main",
-			MaxSessions: intPtr(-1),
-		}
-		if _, _, err := NewUsers(c, "anonymous"); err == nil {
-			t.Fatal("expected error for negative anonymous MaxSessions")
-		}
-	})
 }
 
 func TestNewUsersUsesSharedValidation(t *testing.T) {

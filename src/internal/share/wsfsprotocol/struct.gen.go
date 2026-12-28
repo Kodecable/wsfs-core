@@ -195,7 +195,7 @@ func GetFileInfoRequiredSize(d FileInfo) int {
 }
 
 func GetFileLockInfoRequiredSize(d FileLockInfo) int {
-	return 27
+	return 26
 }
 
 func GetRspAdvanceReliableCursorRequiredSize(d RspAdvanceReliableCursor) int {
@@ -1944,8 +1944,6 @@ func appendFileLockInfo(d FileLockInfo, scratch []byte) (out []byte, payload []b
 	out = scratch
 	// Type uint8
 	out = append(out, byte(d.Type))
-	// Whence uint8
-	out = append(out, byte(d.Whence))
 	// Start uint64
 	out = binary.LittleEndian.AppendUint64(out, uint64(d.Start))
 	// Size uint64
@@ -3800,22 +3798,20 @@ func ReadFileInfoFromReader(d *FileInfo, r io.Reader) error {
 }
 
 func ReadFileLockInfoFromReader(d *FileLockInfo, r io.Reader) error {
-	var buf [27]byte
+	var buf [26]byte
 	// Type uint8
-	// Whence uint8
 	// Start uint64
 	// Size uint64
 	// Owner uint64
 	// Domain uint8
-	if _, err := io.ReadFull(r, buf[:27]); err != nil {
+	if _, err := io.ReadFull(r, buf[:26]); err != nil {
 		return err
 	}
 	d.Type = (uint8)(buf[0])
-	d.Whence = (uint8)(buf[1])
-	d.Start = (uint64)(binary.LittleEndian.Uint64(buf[2:]))
-	d.Size = (uint64)(binary.LittleEndian.Uint64(buf[10:]))
-	d.Owner = (uint64)(binary.LittleEndian.Uint64(buf[18:]))
-	d.Domain = (uint8)(buf[26])
+	d.Start = (uint64)(binary.LittleEndian.Uint64(buf[1:]))
+	d.Size = (uint64)(binary.LittleEndian.Uint64(buf[9:]))
+	d.Owner = (uint64)(binary.LittleEndian.Uint64(buf[17:]))
+	d.Domain = (uint8)(buf[25])
 	return nil
 }
 

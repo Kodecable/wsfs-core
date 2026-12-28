@@ -45,13 +45,7 @@ func NewServer(c config.Server, wsfsRegistry *wsfs.SessionRegistry) (s *Server, 
 		serverHeader: c.ServerHeader,
 	}
 
-	if err = storage.ValidateMaxSessions(c.WSFS.MaxSessions); err != nil {
-		err = fmt.Errorf("wsfs %w", err)
-		return
-	}
-
-	if err = storage.ValidateMaxSessions(c.WSFS.DefaultUserMaxSessions); err != nil {
-		err = fmt.Errorf("default user %w", err)
+	if err = wsfs.ValidateLockWaitOptions(c.WSFS); err != nil {
 		return
 	}
 

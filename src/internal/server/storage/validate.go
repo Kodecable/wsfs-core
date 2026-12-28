@@ -13,7 +13,6 @@ var (
 	ErrStoragePathNullByte  = errors.New("storage path contains null byte")
 	ErrStoragePathNotAbs    = errors.New("storage path must be absolute")
 	ErrStoragePathParentRef = errors.New("storage path can not contain '..' segment")
-	ErrNegativeMaxSessions  = errors.New("max sessions can not be negative")
 )
 
 func ValidateUsername(name string) error {
@@ -51,13 +50,6 @@ func ValidateAbsStoragePath(path string) error {
 		if seg == ".." {
 			return ErrStoragePathParentRef
 		}
-	}
-	return nil
-}
-
-func ValidateMaxSessions(maxSessions int) error {
-	if maxSessions < 0 {
-		return ErrNegativeMaxSessions
 	}
 	return nil
 }

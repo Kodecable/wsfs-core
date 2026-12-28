@@ -14,7 +14,6 @@ import (
 func lockInfo(typ uint8, start, size uint64) wsfsprotocol.FileLockInfo {
 	return wsfsprotocol.FileLockInfo{
 		Type:   typ,
-		Whence: wsfsprotocol.WHENCE_SET,
 		Start:  start,
 		Size:   size,
 		Domain: wsfsprotocol.LOCK_DOMAIN_POSIX_OFD,

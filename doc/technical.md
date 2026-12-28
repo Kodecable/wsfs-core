@@ -101,7 +101,7 @@ When `[ProxyAuth].Enable` is set to `true`, WSFS-Core delegates authentication a
   - `X-Wsfs-User-Name`: non-empty username without ASCII control characters.
   - `X-Wsfs-User-Path`: absolute host path to the user's storage root, without `..` segments or NUL bytes. When `[ProxyAuth].PercentEncodedPath` is `true`, the value is percent-decoded (path-style, preserving literal `+`).
   - `X-Wsfs-User-ReadOnly`: boolean, parsed with Go's [`strconv.ParseBool`](https://pkg.go.dev/strconv#ParseBool).
-  - `X-Wsfs-User-MaxSessions`: non-negative integer (`0` means unlimited).
+  - `X-Wsfs-User-MaxSessions`: unsigned 32-bit decimal integer (`0` means unlimited).
 - Missing required headers are rejected with `401 Unauthorized` (without `WWW-Authenticate: Basic`). Duplicated or malformed headers are rejected with `400 Bad Request`.
 - Resuming an existing WSFS session (`X-Wsfs-Resume`) checks `X-Wsfs-User-Name` and continues using the storage bound when the session was created.
 
@@ -131,14 +131,14 @@ WSFS natively supports Linux-style extended attributes (xattrs), but the server 
 
 #### Session Limits
 
-WSFS session counts can be bounded globally via `WSFS.MaxSessions` and per user via `WSFS.DefaultUserMaxSessions`, with optional per-user overrides via `Users[].MaxSessions` and `Anonymous.MaxSessions` (`0` means unlimited).
+Session limits are unsigned 32-bit integers. WSFS session counts can be bounded globally via `WSFS.MaxSessions` and per user via `WSFS.DefaultUserMaxSessions`, with optional per-user overrides via `Users[].MaxSessions` and `Anonymous.MaxSessions` (`0` means unlimited).
 
 - Active sessions, hibernated sessions, and sessions undergoing destruction all count toward the global and per-user limits.
 - When a limit is reached, new session handshakes are rejected with HTTP status `429 Too Many Requests`.
 - Resuming an existing session (`X-Wsfs-Resume`) does not create a new session and is not blocked by the limits.
 - Lowering limits on reload does not close existing sessions; it only prevents creating new sessions until counts drop below the new limits.
 
-Once destruction starts, the session can no longer be resumed. A request that depends on external state can delay destruction indefinitely. For example, `CmdSetFileLockWait` may be waiting for another process to release a file lock. The server intentionally keeps the session counted against both limits until all commands finish and cleanup completes. This prevents new sessions from repeatedly taking the place of sessions that still hold resources.
+Once destruction starts, the session can no longer be resumed. The server stops retrying pending lock requests even if another process still holds a conflicting lock. Other operations, including filesystem I/O, can still delay cleanup. The session counts against both limits until all commands finish and cleanup completes.
 
 The server logs `Destroying session` when cleanup starts and `Session destroyed` when it finishes. If cleanup is still pending after 120 seconds, the server logs a single warning for that session. The warning does not cancel the request or free the session slot.
 
@@ -173,6 +173,7 @@ Aborting a connection is an emergency recovery procedure. In-flight FUSE request
 
 The mount forwards record locks (`fcntl` with `F_SETLK`, `F_SETLKW`, `F_GETLK` and the `F_OFD_*` variants) to the server, which owns the lock state. POSIX and OFD locks share the `POSIX_OFD` lock domain:
 
+- The mount sends absolute byte offsets. The server uses `SEEK_SET` for every record lock operation, so file growth cannot move the start of a pending lock.
 - The mount passes the kernel's owner token unchanged. POSIX locks therefore follow per-process ownership, while OFD locks follow the open file description, exactly as on a local filesystem.
 - The server groups locks by `(domain, owner)` and keeps one kernel description per `(file, owner)`. A lock of an owner replaces the overlapping part of its previous locks and never conflicts with them; different owners conflict. A process that reaches the same file through several descriptors still merges its own locks, because they all resolve to the same owner.
 - Closing any descriptor releases the record locks of the closing process on that file: `FLUSH` carries the owner token of the closing process, and the mount sends an unlock over the whole file for that owner. OFD locks belong to the descriptor and are released when the mount sees `RELEASE`: it records which owners it sent on each descriptor and unlocks them before closing it.
@@ -267,10 +268,38 @@ needed.
 
 ###### Blocking
 
-`F_SETLKW` and a blocking `flock` use the same conflict relation as the
-non-blocking calls, and only locks in the request's domain can block it. A
-blocked request does not own anything; it acquires the lock, or loses it to
-`FLUSH`/`RELEASE`, according to its `(Domain, Owner)` pair.
+`F_SETLKW` and blocking `flock` requests first try the kernel lock immediately.
+Only a conflict queues a retry. Both lock domains share the session's
+queue. A further conflict returns `EBUSY` while the queue
+is full. Unlocks and requests that succeed immediately bypass this limit.
+
+Each session keeps the settings in effect when it was created, even after
+reload or resume. In the server's `[WSFS]` section, zero selects the default.
+
+| Setting | Default | Meaning |
+| --- | ---: | --- |
+| `LockWaitLimit` | 64 | Maximum pending waits per session (0 uses the default) |
+| `LockSlowThresholdMs` | 1000 | Scheduled retry delays in milliseconds before a request joins the slow group |
+| `LockSlowIntervalMs` | 1000 | Interval between slow scans in milliseconds (minimum 64) |
+
+One worker per session retries new waiters after 1 ms, doubling the delay
+up to 64 ms. A new waiter restarts this backoff for the fast group only.
+Each request accumulates its own scheduled delays. The worker checks slow
+requests together at the configured interval. A newer request may acquire
+the lock first.
+Retries continue during hibernation and stop at permanent session destruction.
+Pending record lock requests keep a reference to their owner's open file
+description across retries, including across whole-file unlocks. The protocol
+leaves the outcome of a concurrent close unspecified. This server returns
+`EBADF` if a retry finds the requested descriptor closed.
+
+Frequent lock conflicts with external processes or other mounts can reduce
+throughput because polling may miss the moment a lock becomes available.
+In an informal comparison, there are roughly 20% drop is an estimate.
+
+**TODO:** Benchmark contended `F_SETLKW` and blocking `flock` directly.
+Consider offering kernel blocking as an alternative if it is acceptable for
+user that unable to cancel the request in session destruction.
 
 ##### XAttr Filtering
 
@@ -325,6 +354,66 @@ For read, write, and `copy_file_range` operations, the client does not necessari
 Large reads will read data in segments on the server, large writes use the internal write-stream mechanism, and large `copy_file_range` calls are split into smaller requests. A single `copy_file_range` request is limited to 32 MiB; the client automatically splits larger operations.
 
 For read, write, and `copy_file_range`, callers must rely on returned byte counts and errors, and must not assume a one-to-one mapping between kernel requests and protocol messages or completion events.
+
+### Append writes
+
+WSFS-Core has not yet unified append semantics across platforms. Ordinary
+appends to a regular file work as expected when the mount client and server
+run on the same platform, all access to the file goes through one mount,
+and the application keeps the append mode it selected at open time.
+
+#### Mount clients
+
+All mount clients use `CmdWriteAt` with the offset supplied by the local
+filesystem layer. Large writes use a write stream starting at that offset.
+The clients forward `O_APPEND` in `CmdOpen` when the mount layer supplies it.
+They do not switch to `CmdWrite` for appends or propagate later changes made
+with `fcntl(F_SETFL)` to the server.
+
+| Mount platform | How an append reaches WSFS |
+| --- | --- |
+| Linux | FUSE normally passes `O_APPEND` at open and calculates the write offset from the local inode size. |
+| FreeBSD | FUSE omits `O_APPEND` from the open flags because it shares handles by access mode. The kernel sets the offset to the file size for an append. |
+| OpenBSD | FUSE can pass `O_APPEND` on the first open and reuse that handle for later opens with the same access mode. It queries the file size to position an append. |
+| macOS | The client forwards the flags and offset supplied by macFUSE. Whether macFUSE passes `O_APPEND` at open has not been verified. |
+| Windows | WinFsp normally resolves an end-of-file write to a byte offset. Its FUSE adapter supplies a writable access mode without setting `O_APPEND` for cgofuse. |
+
+#### Servers
+
+The table describes writable regular files opened on the server **with**
+`O_APPEND`. Without that flag, `CmdWrite` uses the current file position and
+`CmdWriteAt` uses the requested offset. Each write-stream chunk follows the
+same positioning rules as `CmdWriteAt`.
+
+| Server platform | `CmdWrite` | `CmdWriteAt` |
+| --- | --- | --- |
+| Linux | `write` appends at EOF. | `pwrite` appends at EOF, ignoring the offset. |
+| FreeBSD 15.1 | `write` appends at EOF. | The VFS applies append mode to `pwrite` too. |
+| OpenBSD | `write` appends at EOF. | `pwrite` uses the requested offset. |
+| macOS | `write` appends at EOF. | XNU clears append mode for `pwrite`, which uses the requested offset. |
+| Windows | `File.Write` normally appends through an append-only handle. | The same handle normally forces `File.WriteAt` to append even with an explicit offset. |
+
+On Windows, opening with both `O_TRUNC` and `O_APPEND` retains ordinary write
+access for truncation. After truncation, the handle no longer enforces
+append-only writes. `CmdWrite` can use the current position and `CmdWriteAt`
+can use the supplied offset.
+
+#### Limits and follow-up
+
+Independent mounts can choose the same end offset before either write
+reaches the server. If the server honors that offset, one write can overwrite
+the other. Conversely, an OpenBSD mount can reuse an append handle for a
+positioned write, causing a Linux server to append data that should have
+overwritten an existing range. WSFS-Core does not guarantee atomic append
+across mounts or across all chunks of a large write.
+
+- **TODO (implementation)** Preserve append intent across platforms without
+  redirecting positioned writes when handles are shared or flags change.
+  Test mixed-platform clients and servers and concurrent appends from
+  independent mounts.
+- **TODO (protocol)** Specify how `O_APPEND` interacts with `CmdWrite`,
+  `CmdWriteAt` and write streams, including which side selects EOF and what
+  atomicity callers can rely on.
 
 ### Session Resume
 

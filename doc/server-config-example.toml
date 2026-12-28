@@ -65,12 +65,20 @@ Enable = true
 
 # Maximum number of WSFS sessions across the server. 0 means unlimited.
 # Global and per-user limits include active, hibernated and destroying sessions.
-# A pending file lock can delay cleanup indefinitely. The session intentionally
-# continues to count toward both limits until cleanup finishes.
+# Sessions continue to count toward both limits until cleanup finishes.
 #MaxSessions = 0
 
 # Default maximum number of WSFS sessions per user. 0 means unlimited.
 #DefaultUserMaxSessions = 0
+
+# Lock wait settings apply only to newly created sessions. Zero selects the
+# default shown below. Resumed sessions keep their original settings.
+# Maximum pending waits per session across both lock domains (0 uses the default).
+#LockWaitLimit = 64
+# Accumulated retry delays before switching to slow polling (milliseconds).
+#LockSlowThresholdMs = 1000
+# Slow polling interval in milliseconds (minimum 64).
+#LockSlowIntervalMs = 1000
 
 #[FsIds]
 #Uid = 1000
