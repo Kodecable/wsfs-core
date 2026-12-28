@@ -16,8 +16,9 @@ var Default = Server{
 		EnableContentTypeProbe: false,
 		AllowPropfindInfDepth:  false,
 		Webui: Webui{
-			Enable:      true,
-			ShowDirSize: false,
+			Enable:       true,
+			ShowDirSize:  false,
+			HideDirSlash: false,
 		},
 	},
 	WSFS: WSFS{

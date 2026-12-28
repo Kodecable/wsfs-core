@@ -45,6 +45,10 @@ Enable = true
 # If enabled, WebUI will show filesystem-reported directory sizes.
 #ShowDirSize = false
 
+# Hide the trailing slash on directory names in the file list.
+# Directory URLs and breadcrumbs keep their slashes.
+#HideDirSlash = false
+
 # Place `/path/to/custom/custom.js` and/or `/path/to/custom/custom.css`, then
 # uncomment this to customize WebUI. Files under `/path/to/custom/FILENAME`
 # are accessible via `/custom/FILENAME?webui-assets`. Reload the server after

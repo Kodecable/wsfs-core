@@ -30,16 +30,16 @@ func StreamError(qw422016 *qt422016.Writer, cacheId string, status int, msg stri
 	qw422016.N().D(status)
 //line error.qtpl:6
 	qw422016.N().S(` - WSFS WebUI</title>
-    <script type="text/javascript">const GCacheId="`)
+    <script defer src="/js/main.js?webui-assets=`)
 //line error.qtpl:7
 	qw422016.N().S(cacheId)
 //line error.qtpl:7
-	qw422016.N().S(`";</script>
+	qw422016.N().S(`"></script>
     `)
 //line error.qtpl:8
 	if customJS {
 //line error.qtpl:8
-		qw422016.N().S(`<script src="/custom/custom.js?webui-assets=`)
+		qw422016.N().S(`<script defer src="/custom/custom.js?webui-assets=`)
 //line error.qtpl:8
 		qw422016.N().S(cacheId)
 //line error.qtpl:8
@@ -73,53 +73,52 @@ func StreamError(qw422016 *qt422016.Writer, cacheId string, status int, msg stri
 	qw422016.N().S(`
 </head>
 <body>
-<main class="dialog column">
-	<h1><span class="icon errorIcon"></span>`)
-//line error.qtpl:15
+<main>
+    <dialog open aria-labelledby="dialog-title">
+        <div class="column">
+            <h1 id="dialog-title"><span class="icon errorIcon"></span><span>`)
+//line error.qtpl:17
 	qw422016.N().D(status)
-//line error.qtpl:15
-	qw422016.N().S(`</h1>
-    <p data-t>`)
-//line error.qtpl:16
+//line error.qtpl:17
+	qw422016.N().S(`</span></h1>
+            <p data-t>`)
+//line error.qtpl:18
 	qw422016.E().S(msg)
-//line error.qtpl:16
+//line error.qtpl:18
 	qw422016.N().S(`</p>
-    <div class="rrow">
-        <button type="button" onclick="location.href='/'"><span class="icon backIcon"></span><div data-t>Return to root</div></button>
-    </div>
+            <footer class="rrow">
+                <a href="/" class="button"><span class="icon backIcon"></span><span data-t>Return to root</span></a>
+            </footer>
+        </div>
+    </dialog>
 </main>
 </body>
-<script src="/js/i18n.js?webui-assets=`)
-//line error.qtpl:22
-	qw422016.N().S(cacheId)
-//line error.qtpl:22
-	qw422016.N().S(`"></script>
 </html>`)
-//line error.qtpl:23
+//line error.qtpl:26
 }
 
-//line error.qtpl:23
+//line error.qtpl:26
 func WriteError(qq422016 qtio422016.Writer, cacheId string, status int, msg string, customCSS bool, customJS bool) {
-//line error.qtpl:23
+//line error.qtpl:26
 	qw422016 := qt422016.AcquireWriter(qq422016)
-//line error.qtpl:23
+//line error.qtpl:26
 	StreamError(qw422016, cacheId, status, msg, customCSS, customJS)
-//line error.qtpl:23
+//line error.qtpl:26
 	qt422016.ReleaseWriter(qw422016)
-//line error.qtpl:23
+//line error.qtpl:26
 }
 
-//line error.qtpl:23
+//line error.qtpl:26
 func Error(cacheId string, status int, msg string, customCSS bool, customJS bool) string {
-//line error.qtpl:23
+//line error.qtpl:26
 	qb422016 := qt422016.AcquireByteBuffer()
-//line error.qtpl:23
+//line error.qtpl:26
 	WriteError(qb422016, cacheId, status, msg, customCSS, customJS)
-//line error.qtpl:23
+//line error.qtpl:26
 	qs422016 := string(qb422016.B)
-//line error.qtpl:23
+//line error.qtpl:26
 	qt422016.ReleaseByteBuffer(qb422016)
-//line error.qtpl:23
+//line error.qtpl:26
 	return qs422016
-//line error.qtpl:23
+//line error.qtpl:26
 }

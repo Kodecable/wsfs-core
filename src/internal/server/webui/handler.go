@@ -20,6 +20,7 @@ type Handler struct {
 	customResources string
 	cacheId         string
 	showDirSize     bool
+	hideDirSlash    bool
 	customCSS       bool
 	customJS        bool
 }
@@ -28,6 +29,7 @@ func NewHandler(c config.Webui, cacheId string) (h *Handler, err error) {
 	h = &Handler{
 		cacheId:         cacheId,
 		showDirSize:     c.ShowDirSize,
+		hideDirSlash:    c.HideDirSlash,
 		customResources: c.CustomResources,
 	}
 
@@ -61,7 +63,7 @@ func (w *Handler) ServeList(rsp http.ResponseWriter, req *http.Request, user *st
 	}
 
 	rsp.WriteHeader(http.StatusOK)
-	templates.WriteList(rsp, w.cacheId, arg.Paths, arg.Files, w.showDirSize, w.customCSS, w.customJS, user.ReadOnly)
+	templates.WriteList(rsp, w.cacheId, arg.Paths, arg.Files, w.showDirSize, w.hideDirSlash, w.customCSS, w.customJS, user.ReadOnly)
 }
 
 func (w *Handler) ServeAssets(rsp http.ResponseWriter, req *http.Request) {

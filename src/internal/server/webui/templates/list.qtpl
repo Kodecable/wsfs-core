@@ -15,45 +15,48 @@ type FileInfo struct {
 }
 %}
 
-{% func List(cacheId string, paths []string, files []FileInfo, showDirSize bool, customCSS bool, customJS bool, ReadOnly bool) %}<!DOCTYPE html>
+{% func List(cacheId string, paths []string, files []FileInfo, showDirSize bool, hideDirSlash bool, customCSS bool, customJS bool, ReadOnly bool) %}<!DOCTYPE html>
 <html lang="en">
 
 <head>
     <meta http-equiv="content-type" content="text/html; charset=UTF-8">
     <meta name="viewport" content="width=device-width">
     <title>{% if len(paths) != 1 %}{%s paths[len(paths)-1] %} - {% endif %}WSFS WebUI</title>
-    <script type="text/javascript">const GCacheId="{%s= cacheId %}";const GReadOnly={% if ReadOnly %}true{% else %}false{% endif %}</script>
     <link rel="shortcut icon" href="/img/favicon.ico?webui-assets={%s= cacheId %}">
-    <script src="/js/list.js?webui-assets={%s= cacheId %}"></script>
-    {% if customJS %}<script src="/custom/custom.js?webui-assets={%s= cacheId %}"></script>{% endif %}
+    <script defer src="/js/main.js?webui-assets={%s= cacheId %}"></script>
+    <script defer src="/js/list.js?webui-assets={%s= cacheId %}"></script>
+    {% if customJS %}<script defer src="/custom/custom.js?webui-assets={%s= cacheId %}"></script>{% endif %}
     <link rel="stylesheet" type="text/css" href="/css/main.css?webui-assets={%s= cacheId %}">
     <link rel="stylesheet" type="text/css" href="/css/list.css?webui-assets={%s= cacheId %}">
     {% if customCSS %}<link rel="stylesheet" type="text/css" href="/custom/custom.css?webui-assets={%s= cacheId %}">{% endif %}
 </head>
 
-<body data-cacheid="{%s= cacheId %}">
+<body data-cacheid="{%s= cacheId %}"{% if ReadOnly %} data-readonly{% endif %}>
     <main class="page column">
-        <div class="path">{% stripspace %}
-            {% for i, path := range paths %}
-                <a href="{%s= strings.Repeat("../", len(paths)-i-1) %}">{%s path %}</a>
+        <nav class="path" aria-label="Breadcrumb">{% stripspace %}
+            <a href="/">/</a>
+            {% for i, path := range paths[1:] %}
+                <a href="{%s= strings.Repeat("../", len(paths)-i-2) %}">{%s path %}</a>/
             {% endfor %}
             {% endstripspace %}
-        </div>
+        </nav>
         <table id="files">
-            <thead>
-            <th id="nameHeader" data-t>Name</th>
-            <th id="sizeHeader" data-t>Size</th>
-            <th id="timeHeader" data-t>Modification Time</th>{% stripspace %}
-            </thead>
+            <thead><tr>
+            <th scope="col" id="nameHeader" data-t>Name</th>
+            <th scope="col" id="sizeHeader" data-t>Size</th>
+            <th scope="col" id="timeHeader" data-t>Modification Time</th>{% stripspace %}
+            </tr></thead>
             <tbody>
+            {% if len(files) == 0 %}
+            <tr class="empty"><td colspan="3" data-t>Empty directory</td></tr>
+            {% endif %}
             {% for _, file := range files %}
             {% newline %}{% endstripspace %}            {% stripspace %}
             <tr {% if file.IsDir %}{% space %}class="dirItem"{% endif %}>
-                <td><div><a href="{%s= (&url.URL{Path: file.Name}).EscapedPath() %}{% if file.IsDir%}/{% endif %}">{%s file.Name %}</a></div></td>
+                <td><a href="{% if strings.Contains(file.Name, ":") %}./{% endif %}{%s (&url.URL{Path: file.Name}).EscapedPath() %}{% if file.IsDir%}/{% endif %}">{%s file.Name %}{% if file.IsDir && !hideDirSlash %}/{% endif %}</a></td>
                 {% comment %}
-                    Quicktemplate did provided %u to escape URL. But it will escape ' ' to '+' in path.
-                    This way won't.
-                    Golang std http server do not decode '+' to ' ' in path.
+                    Escape the path first, then HTML-escape the href to preserve literal entities. Prefix names containing
+                    a colon so the link stays relative to the directory.
                 {% endcomment %}
                 <td {% if !file.IsDir || showDirSize %}{% space %}title="{%dl file.Size %}{% space %}Byte(s)"{% endif %}>{% if !file.IsDir || showDirSize %}{%s= humanize.IBytes(uint64(file.Size)) %}{% endif %}</td>
                 <td title="{%s= file.MTime.UTC().Format(http.TimeFormat) %}">{%s= file.MTime.Format("2006-01-02 15:04:05") %}</td>
@@ -64,7 +67,5 @@ type FileInfo struct {
         </table>
     </main>
 </body>
-<script src="/js/i18n.js?webui-assets={%s= cacheId %}"></script>
-
 </html>
 {% endfunc %}

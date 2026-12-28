@@ -35,7 +35,7 @@ type FileInfo struct {
 }
 
 //line list.qtpl:18
-func StreamList(qw422016 *qt422016.Writer, cacheId string, paths []string, files []FileInfo, showDirSize bool, customCSS bool, customJS bool, ReadOnly bool) {
+func StreamList(qw422016 *qt422016.Writer, cacheId string, paths []string, files []FileInfo, showDirSize bool, hideDirSlash bool, customCSS bool, customJS bool, ReadOnly bool) {
 //line list.qtpl:18
 	qw422016.N().S(`<!DOCTYPE html>
 <html lang="en">
@@ -54,29 +54,17 @@ func StreamList(qw422016 *qt422016.Writer, cacheId string, paths []string, files
 	}
 //line list.qtpl:24
 	qw422016.N().S(`WSFS WebUI</title>
-    <script type="text/javascript">const GCacheId="`)
-//line list.qtpl:25
-	qw422016.N().S(cacheId)
-//line list.qtpl:25
-	qw422016.N().S(`";const GReadOnly=`)
-//line list.qtpl:25
-	if ReadOnly {
-//line list.qtpl:25
-		qw422016.N().S(`true`)
-//line list.qtpl:25
-	} else {
-//line list.qtpl:25
-		qw422016.N().S(`false`)
-//line list.qtpl:25
-	}
-//line list.qtpl:25
-	qw422016.N().S(`</script>
     <link rel="shortcut icon" href="/img/favicon.ico?webui-assets=`)
+//line list.qtpl:25
+	qw422016.N().S(cacheId)
+//line list.qtpl:25
+	qw422016.N().S(`">
+    <script defer src="/js/main.js?webui-assets=`)
 //line list.qtpl:26
 	qw422016.N().S(cacheId)
 //line list.qtpl:26
-	qw422016.N().S(`">
-    <script src="/js/list.js?webui-assets=`)
+	qw422016.N().S(`"></script>
+    <script defer src="/js/list.js?webui-assets=`)
 //line list.qtpl:27
 	qw422016.N().S(cacheId)
 //line list.qtpl:27
@@ -85,7 +73,7 @@ func StreamList(qw422016 *qt422016.Writer, cacheId string, paths []string, files
 //line list.qtpl:28
 	if customJS {
 //line list.qtpl:28
-		qw422016.N().S(`<script src="/custom/custom.js?webui-assets=`)
+		qw422016.N().S(`<script defer src="/custom/custom.js?webui-assets=`)
 //line list.qtpl:28
 		qw422016.N().S(cacheId)
 //line list.qtpl:28
@@ -123,141 +111,163 @@ func StreamList(qw422016 *qt422016.Writer, cacheId string, paths []string, files
 //line list.qtpl:34
 	qw422016.N().S(cacheId)
 //line list.qtpl:34
-	qw422016.N().S(`">
-    <main class="page column">
-        <div class="path">`)
-//line list.qtpl:37
-	for i, path := range paths {
-//line list.qtpl:37
-		qw422016.N().S(`<a href="`)
-//line list.qtpl:38
-		qw422016.N().S(strings.Repeat("../", len(paths)-i-1))
-//line list.qtpl:38
-		qw422016.N().S(`">`)
-//line list.qtpl:38
-		qw422016.E().S(path)
-//line list.qtpl:38
-		qw422016.N().S(`</a>`)
-//line list.qtpl:39
+	qw422016.N().S(`"`)
+//line list.qtpl:34
+	if ReadOnly {
+//line list.qtpl:34
+		qw422016.N().S(` data-readonly`)
+//line list.qtpl:34
 	}
+//line list.qtpl:34
+	qw422016.N().S(`>
+    <main class="page column">
+        <nav class="path" aria-label="Breadcrumb">`)
+//line list.qtpl:36
+	qw422016.N().S(`<a href="/">/</a>`)
+//line list.qtpl:38
+	for i, path := range paths[1:] {
+//line list.qtpl:38
+		qw422016.N().S(`<a href="`)
+//line list.qtpl:39
+		qw422016.N().S(strings.Repeat("../", len(paths)-i-2))
+//line list.qtpl:39
+		qw422016.N().S(`">`)
+//line list.qtpl:39
+		qw422016.E().S(path)
+//line list.qtpl:39
+		qw422016.N().S(`</a>/`)
 //line list.qtpl:40
+	}
+//line list.qtpl:41
 	qw422016.N().S(`
-        </div>
+        </nav>
         <table id="files">
-            <thead>
-            <th id="nameHeader" data-t>Name</th>
-            <th id="sizeHeader" data-t>Size</th>
-            <th id="timeHeader" data-t>Modification Time</th>`)
-//line list.qtpl:46
-	qw422016.N().S(`</thead><tbody>`)
-//line list.qtpl:49
-	for _, file := range files {
+            <thead><tr>
+            <th scope="col" id="nameHeader" data-t>Name</th>
+            <th scope="col" id="sizeHeader" data-t>Size</th>
+            <th scope="col" id="timeHeader" data-t>Modification Time</th>`)
+//line list.qtpl:47
+	qw422016.N().S(`</tr></thead><tbody>`)
 //line list.qtpl:50
+	if len(files) == 0 {
+//line list.qtpl:50
+		qw422016.N().S(`<tr class="empty"><td colspan="3" data-t>Empty directory</td></tr>`)
+//line list.qtpl:52
+	}
+//line list.qtpl:53
+	for _, file := range files {
+//line list.qtpl:54
 		qw422016.N().S(`
 `)
-//line list.qtpl:50
+//line list.qtpl:54
 		qw422016.N().S(`            `)
-//line list.qtpl:50
+//line list.qtpl:54
 		qw422016.N().S(`<tr`)
-//line list.qtpl:51
+//line list.qtpl:55
 		if file.IsDir {
-//line list.qtpl:51
+//line list.qtpl:55
 			qw422016.N().S(` `)
-//line list.qtpl:51
+//line list.qtpl:55
 			qw422016.N().S(`class="dirItem"`)
-//line list.qtpl:51
+//line list.qtpl:55
 		}
-//line list.qtpl:51
-		qw422016.N().S(`><td><div><a href="`)
-//line list.qtpl:52
-		qw422016.N().S((&url.URL{Path: file.Name}).EscapedPath())
-//line list.qtpl:52
+//line list.qtpl:55
+		qw422016.N().S(`><td><a href="`)
+//line list.qtpl:56
+		if strings.Contains(file.Name, ":") {
+//line list.qtpl:56
+			qw422016.N().S(`./`)
+//line list.qtpl:56
+		}
+//line list.qtpl:56
+		qw422016.E().S((&url.URL{Path: file.Name}).EscapedPath())
+//line list.qtpl:56
 		if file.IsDir {
-//line list.qtpl:52
+//line list.qtpl:56
 			qw422016.N().S(`/`)
-//line list.qtpl:52
+//line list.qtpl:56
 		}
-//line list.qtpl:52
+//line list.qtpl:56
 		qw422016.N().S(`">`)
-//line list.qtpl:52
+//line list.qtpl:56
 		qw422016.E().S(file.Name)
-//line list.qtpl:52
-		qw422016.N().S(`</a></div></td>`)
-//line list.qtpl:57
+//line list.qtpl:56
+		if file.IsDir && !hideDirSlash {
+//line list.qtpl:56
+			qw422016.N().S(`/`)
+//line list.qtpl:56
+		}
+//line list.qtpl:56
+		qw422016.N().S(`</a></td>`)
+//line list.qtpl:60
 		qw422016.N().S(`<td`)
-//line list.qtpl:58
-		if !file.IsDir || showDirSize {
-//line list.qtpl:58
-			qw422016.N().S(` `)
-//line list.qtpl:58
-			qw422016.N().S(`title="`)
-//line list.qtpl:58
-			qw422016.N().DL(file.Size)
-//line list.qtpl:58
-			qw422016.N().S(` `)
-//line list.qtpl:58
-			qw422016.N().S(`Byte(s)"`)
-//line list.qtpl:58
-		}
-//line list.qtpl:58
-		qw422016.N().S(`>`)
-//line list.qtpl:58
-		if !file.IsDir || showDirSize {
-//line list.qtpl:58
-			qw422016.N().S(humanize.IBytes(uint64(file.Size)))
-//line list.qtpl:58
-		}
-//line list.qtpl:58
-		qw422016.N().S(`</td><td title="`)
-//line list.qtpl:59
-		qw422016.N().S(file.MTime.UTC().Format(http.TimeFormat))
-//line list.qtpl:59
-		qw422016.N().S(`">`)
-//line list.qtpl:59
-		qw422016.N().S(file.MTime.Format("2006-01-02 15:04:05"))
-//line list.qtpl:59
-		qw422016.N().S(`</td></tr>`)
 //line list.qtpl:61
-	}
+		if !file.IsDir || showDirSize {
+//line list.qtpl:61
+			qw422016.N().S(` `)
+//line list.qtpl:61
+			qw422016.N().S(`title="`)
+//line list.qtpl:61
+			qw422016.N().DL(file.Size)
+//line list.qtpl:61
+			qw422016.N().S(` `)
+//line list.qtpl:61
+			qw422016.N().S(`Byte(s)"`)
+//line list.qtpl:61
+		}
+//line list.qtpl:61
+		qw422016.N().S(`>`)
+//line list.qtpl:61
+		if !file.IsDir || showDirSize {
+//line list.qtpl:61
+			qw422016.N().S(humanize.IBytes(uint64(file.Size)))
+//line list.qtpl:61
+		}
+//line list.qtpl:61
+		qw422016.N().S(`</td><td title="`)
 //line list.qtpl:62
+		qw422016.N().S(file.MTime.UTC().Format(http.TimeFormat))
+//line list.qtpl:62
+		qw422016.N().S(`">`)
+//line list.qtpl:62
+		qw422016.N().S(file.MTime.Format("2006-01-02 15:04:05"))
+//line list.qtpl:62
+		qw422016.N().S(`</td></tr>`)
+//line list.qtpl:64
+	}
+//line list.qtpl:65
 	qw422016.N().S(`
             </tbody>
         </table>
     </main>
 </body>
-<script src="/js/i18n.js?webui-assets=`)
-//line list.qtpl:67
-	qw422016.N().S(cacheId)
-//line list.qtpl:67
-	qw422016.N().S(`"></script>
-
 </html>
 `)
-//line list.qtpl:70
+//line list.qtpl:71
 }
 
-//line list.qtpl:70
-func WriteList(qq422016 qtio422016.Writer, cacheId string, paths []string, files []FileInfo, showDirSize bool, customCSS bool, customJS bool, ReadOnly bool) {
-//line list.qtpl:70
+//line list.qtpl:71
+func WriteList(qq422016 qtio422016.Writer, cacheId string, paths []string, files []FileInfo, showDirSize bool, hideDirSlash bool, customCSS bool, customJS bool, ReadOnly bool) {
+//line list.qtpl:71
 	qw422016 := qt422016.AcquireWriter(qq422016)
-//line list.qtpl:70
-	StreamList(qw422016, cacheId, paths, files, showDirSize, customCSS, customJS, ReadOnly)
-//line list.qtpl:70
+//line list.qtpl:71
+	StreamList(qw422016, cacheId, paths, files, showDirSize, hideDirSlash, customCSS, customJS, ReadOnly)
+//line list.qtpl:71
 	qt422016.ReleaseWriter(qw422016)
-//line list.qtpl:70
+//line list.qtpl:71
 }
 
-//line list.qtpl:70
-func List(cacheId string, paths []string, files []FileInfo, showDirSize bool, customCSS bool, customJS bool, ReadOnly bool) string {
-//line list.qtpl:70
+//line list.qtpl:71
+func List(cacheId string, paths []string, files []FileInfo, showDirSize bool, hideDirSlash bool, customCSS bool, customJS bool, ReadOnly bool) string {
+//line list.qtpl:71
 	qb422016 := qt422016.AcquireByteBuffer()
-//line list.qtpl:70
-	WriteList(qb422016, cacheId, paths, files, showDirSize, customCSS, customJS, ReadOnly)
-//line list.qtpl:70
+//line list.qtpl:71
+	WriteList(qb422016, cacheId, paths, files, showDirSize, hideDirSlash, customCSS, customJS, ReadOnly)
+//line list.qtpl:71
 	qs422016 := string(qb422016.B)
-//line list.qtpl:70
+//line list.qtpl:71
 	qt422016.ReleaseByteBuffer(qb422016)
-//line list.qtpl:70
+//line list.qtpl:71
 	return qs422016
-//line list.qtpl:70
+//line list.qtpl:71
 }

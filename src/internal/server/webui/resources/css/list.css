@@ -1,4 +1,6 @@
+/* Material Symbols Sharp, fill 1, 24px (folder, draft, create_new_folder, upload_file). See ../img/Material-Symbols-LICENSE.txt. */
 .path {
+    color: var(--text);
     height: 24px;
     padding: 6px 16px;
     overflow: auto;
@@ -19,122 +21,125 @@
     height: 16px;
 }
 
-.path>a::after {
-    content: "/";
-}
-
 #files {
-    display: block;
     width: 100%;
+    table-layout: fixed;
 }
 
-#files>thead>tr>th:nth-child(1) {
-    padding-left: 36px;
-    width: 99%;
+#files th, #files td {
+    padding: 0;
 }
 
-@media (max-width: 800px) {
-    #files>thead {
-        display: block;
-        width: 100%;
-    }
-
-    #files>thead>tr>th:nth-child(1) {
-        width: 100%;
-    }
+#sizeHeader {
+    width: 7rem;
 }
 
-#files>tbody>tr {
-    transition: all 0.2s linear;
+#timeHeader {
+    width: 13rem;
 }
 
-#files>tbody>tr:hover {
+#files th button {
+    width: 100%;
+    text-align: left;
+}
+
+#nameHeader button {
+    padding-inline-start: 36px;
+}
+
+#files th:not(:first-child) button,
+#files td:not(:first-child) {
+    padding-inline-start: 8px;
+}
+
+#files th button:disabled {
+    cursor: default;
+    background: transparent;
+}
+
+#files tbody tr {
+    transition: background-color var(--transition-duration) linear;
+}
+
+#files tbody tr:not(.empty):hover {
     background-color: var(--focus);
 }
 
-#files>tbody>tr>td {
-    padding-right: 6px;
+#files .empty td {
+    height: 108px;
+    text-align: center;
+    opacity: 0.65;
 }
 
-#files>tbody>tr>td:nth-child(1) {
-    width: 99%;
+#files tbody tr:not(.empty) td:first-child {
+    padding-inline-end: 12px;
 }
 
-#files>tbody>tr>td:nth-child(1)>div {
-    position: relative;
-    height: 36px;
-    width: 100%;
-}
-
-#files>tbody>tr>td:nth-child(1)>div>a:hover {
+#files td a:hover {
     text-decoration: none;
 }
 
-#files>tbody>tr>td:nth-child(1)>div>a {
-    position: absolute;
-    width: 100%;
-    top: 0;
-    left: 0;
+#files td a {
+    position: relative;
+    min-height: 36px;
+    padding-inline-start: 36px;
+    align-content: center;
+    text-box: trim-both cap alphabetic;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
     display: block;
 }
 
-#files>tbody>tr>td:nth-child(1)>div>a::before {
+#files td a::before {
     content: "";
-    display: inline-block;
-    vertical-align: middle;
+    position: absolute;
+    inset-block: 0;
+    inset-inline-start: 0;
     width: 36px;
-    height: 36px;
     background-size: 24px;
-    background-position: center 40%;
-    /* lift up a bit to align with with text */
+    background-position: center;
     background-repeat: no-repeat;
-    flex-shrink: 0;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M80-160v-640h334l66.667 66.666H880v66.667H146.666v440.001l100-373.335H940L820.667-160H80Z'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M80-160v-640h320l80 80h400v560H80Z'/%3E%3C/svg%3E");
 }
 
-#files>tbody>tr:not(.dirItem)>td:nth-child(1)>div>a::before {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M160-80v-800h414l226 226v574H160Zm380.667-542.667h192.667L540.667-813.334v190.667Z'/%3E%3C/svg%3E");
+#files tr:not(.dirItem) td a::before {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M160-80v-800h400l240 240v560H160Zm360-520h200L520-800v200Z'/%3E%3C/svg%3E");
 }
 
 @media (prefers-color-scheme: dark) {
-    #files>tbody>tr>td:nth-child(1)>div>a::before {
+    #files td a::before {
         filter: invert(.75);
     }
 }
 
-#files>tbody>tr>td:nth-child(2) {
+#files td:not(:first-child) {
     font-family: Consolas, monospace;
-    width: 1px;
-    white-space: nowrap;
-    min-width: 6em;
-}
-
-#files>tbody>tr>td:nth-child(3) {
-    font-family: Consolas, monospace;
-    width: 1px;
     white-space: nowrap;
 }
 
 @media (max-width: 800px) {
-    #files>thead>tr>th:not(:nth-child(1)) {
+    body {
+        min-height: 100vh;
+        min-height: 100dvh;
+        align-content: center;
+    }
+
+    /* The empty row still spans three columns when the other headers are hidden. */
+    #nameHeader {
+        width: 100%;
+    }
+
+    #files th:not(:first-child), #files td:not(:first-child) {
         display: none;
     }
 
-    #files>tbody>tr>td:not(:nth-child(1)) {
-        display: none;
-    }
-
-    #files>tbody>tr>td:nth-child(1) {
-        width: calc(100vw - 64px);
-        display: inline-block;
-        padding: 0;
+    #files tbody tr:not(.empty) td:first-child {
+        padding-inline-end: 0;
     }
 }
 
-.SortAsc::after {
+th[aria-sort="descending"] button::after {
     display: inline-block;
     font-weight: bold;
     content: ">";
@@ -142,7 +147,7 @@
     transform: rotate(90deg);
 }
 
-.SortDes::after {
+th[aria-sort="ascending"] button::after {
     display: inline-block;
     font-weight: bold;
     content: ">";
@@ -150,40 +155,8 @@
     transform: rotate(-90deg);
 }
 
-#PopupDialogBackground {
-    display: flex;
-    z-index: 1;
-    background-color: #3F3F3F77;
-    position: fixed;
-    top: 0;
-    left: 0;
-    width: 100%;
-    height: 100%;
-}
-
-#ProgrssTitle {
-    text-wrap: nowrap;
-}
-
-#ProgressDesc {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    text-wrap: nowrap;
-}
-
-#Progress {
-    height: 36px;
-    width: 100%;
-    background-color: var(--component-background);
-}
-
-#ProgressValue {
-    height: 100%;
-    width: 0%;
-    background-color: var(--text);
-}
-
 #DropUploadMask {
+    color: var(--text);
     display: flex;
     z-index: 1;
     background-color: #3F3F3F77;
@@ -194,7 +167,7 @@
     height: 100%;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.15s linear;
+    transition: opacity var(--mask-transition-duration) linear;
 }
 
 #DropUploadMask>div {
@@ -209,9 +182,9 @@
 }
 
 .newFolderIcon {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M80-160v-640h334l66.667 66.666H880V-160H80Zm473.333-160h66.666v-86.667h86.667v-66.666h-86.667V-560h-66.666v86.667h-86.667v66.666h86.667V-320Z'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M80-160v-640h320l80 80h400v560H80Zm480-160h80v-80h80v-80h-80v-80h-80v80h-80v80h80v80Z'/%3E%3C/svg%3E");
 }
 
 .uploadFileIcon {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath d='M448-201.333h66.667v-189.668l76 76.001 46.666-47L480-516.667l-156 156L371-314l77-77.001v189.668ZM160-80v-800h414l226 226v574H160Zm380.667-542.667h192.667L540.667-813.334v190.667Z'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M440-200h80v-167l64 64 56-57-160-160-160 160 57 56 63-63v167ZM160-80v-800h400l240 240v560H160Zm360-520h200L520-800v200Z'/%3E%3C/svg%3E");
 }

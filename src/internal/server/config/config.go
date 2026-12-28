@@ -11,6 +11,7 @@ type TLS struct {
 type Webui struct {
 	Enable          bool
 	ShowDirSize     bool
+	HideDirSlash    bool
 	CustomResources string
 }
 
