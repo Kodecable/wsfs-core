@@ -9,6 +9,14 @@ import (
 )
 
 func TestMoveOverwrite(t *testing.T) {
+	testOverwrite(t, "MOVE")
+}
+
+func TestCopyOverwrite(t *testing.T) {
+	testOverwrite(t, "COPY")
+}
+
+func testOverwrite(t *testing.T, method string) {
 	for _, tc := range []struct {
 		name, overwrite string
 		status          int
@@ -27,7 +35,7 @@ func TestMoveOverwrite(t *testing.T) {
 			if err := os.WriteFile(target, []byte("old"), 0600); err != nil {
 				t.Fatal(err)
 			}
-			req := httptest.NewRequest("MOVE", "/source", nil)
+			req := httptest.NewRequest(method, "/source", nil)
 			req.Header.Set("Destination", "/target")
 			if tc.overwrite != "" {
 				req.Header.Set("Overwrite", tc.overwrite)
@@ -40,6 +48,8 @@ func TestMoveOverwrite(t *testing.T) {
 			want := "new"
 			if tc.overwrite == "F" {
 				want = "old"
+			}
+			if method == "COPY" || tc.overwrite == "F" {
 				if data, err := os.ReadFile(source); err != nil || string(data) != "new" {
 					t.Fatalf("source changed: %q, %v", data, err)
 				}
@@ -50,5 +60,73 @@ func TestMoveOverwrite(t *testing.T) {
 				t.Fatalf("target = %q, %v, want %q", data, err, want)
 			}
 		})
+	}
+}
+
+func TestOpenDestinationExclusive(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "target")
+	f, err := openDestination(target, 0600, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if f, err := openDestination(target, 0600, false); !os.IsExist(err) {
+		if f != nil {
+			f.Close()
+		}
+		t.Fatalf("expected destination conflict, got %v", err)
+	}
+}
+
+func TestCopyDirectoryConflict(t *testing.T) {
+	h, user, dir := newTestHandler(t)
+	for _, name := range []string{"folder", "folder copy"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	child := filepath.Join(dir, "folder copy", "keep")
+	if err := os.WriteFile(child, []byte("old"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("COPY", "/folder", nil)
+	req.Header.Set("Destination", "/folder%20copy")
+	req.Header.Set("Overwrite", "F")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != http.StatusPreconditionFailed {
+		t.Fatalf("got %d, want 412", rec.Code)
+	}
+	if data, err := os.ReadFile(child); err != nil || string(data) != "old" {
+		t.Fatalf("existing directory changed: %q, %v", data, err)
+	}
+}
+
+func TestCopyDanglingSymlink(t *testing.T) {
+	dir := t.TempDir()
+	source := filepath.Join(dir, "source")
+	target := filepath.Join(dir, "target")
+	if err := os.WriteFile(source, []byte("new"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("missing", target); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+	if status, err := copyFiles(source, target, false, 0, 0); status != http.StatusPreconditionFailed {
+		t.Fatalf("got %d, want 412: %v", status, err)
+	}
+	if link, err := os.Readlink(target); err != nil || link != "missing" {
+		t.Fatalf("symlink changed: %q, %v", link, err)
+	}
+	if status, err := copyFiles(source, target, true, 0, 0); status != http.StatusNoContent || err != nil {
+		t.Fatalf("got %d, want 204: %v", status, err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected symlink target: %v", err)
+	}
+	if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+		t.Fatalf("target = %q, %v", data, err)
 	}
 }

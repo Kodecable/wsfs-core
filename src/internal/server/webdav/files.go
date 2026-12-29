@@ -26,6 +26,18 @@ func noSpaceOrTooLarge(err error, fallbackStatus int) (status int) {
 	return fallbackStatus
 }
 
+// A protected write must still fail if another writer creates the
+// destination between any earlier checks and the open.
+func openDestination(name string, mode os.FileMode, overwrite bool) (*os.File, error) {
+	flags := os.O_RDWR | os.O_CREATE
+	if overwrite {
+		flags |= os.O_TRUNC
+	} else {
+		flags |= os.O_EXCL
+	}
+	return os.OpenFile(name, flags, mode)
+}
+
 // moveFiles moves files and/or directories from src to dst.
 //
 // See section 9.9.4 for when various HTTP status codes apply.
@@ -91,7 +103,7 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 	srcPerm := srcStat.Mode() & os.ModePerm
 
 	created := false
-	if _, err := os.Stat(dst); err != nil {
+	if _, err := os.Lstat(dst); err != nil {
 		if os.IsNotExist(err) {
 			created = true
 		} else {
@@ -113,6 +125,9 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 
 	if srcStat.IsDir() {
 		if err := os.Mkdir(dst, srcPerm); err != nil {
+			if !overwrite && os.IsExist(err) {
+				return http.StatusPreconditionFailed, err
+			}
 			return noSpaceOrTooLarge(err, http.StatusForbidden), err
 		}
 		if depth == infiniteDepth {
@@ -133,8 +148,11 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 		}
 
 	} else {
-		dstFile, err := os.OpenFile(dst, os.O_RDWR|os.O_CREATE|os.O_TRUNC, srcPerm)
+		dstFile, err := openDestination(dst, srcPerm, overwrite)
 		if err != nil {
+			if !overwrite && os.IsExist(err) {
+				return http.StatusPreconditionFailed, err
+			}
 			if os.IsNotExist(err) {
 				return http.StatusConflict, err
 			}
