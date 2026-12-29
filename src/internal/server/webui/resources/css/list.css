@@ -114,8 +114,13 @@
 }
 
 #files td:not(:first-child) {
-    font-family: Consolas, monospace;
+    font-family: var(--font-monospace);
     white-space: nowrap;
+}
+
+#files td:nth-child(2) {
+    text-align: right;
+    padding-right: 8px;
 }
 
 @media (max-width: 800px) {

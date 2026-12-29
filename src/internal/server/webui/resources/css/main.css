@@ -7,6 +7,11 @@
     --text: #000000;
     --focus: #efefef;
     --component-background: #F9F9F9;
+    --font-normal: -apple-system, BlinkMacSystemFont, system-ui, "Noto Sans", ui-sans-serif, sans-serif;
+    /* It is now the end of 2026, and Microsoft still has not provided a modern monospace for CJK users. */
+    /* "monospace" forces Linux browsers to ask Fontconfig directly, not ideal for users configured monospace in browser, but we do not want use SimSun as monospace for CJK Windows */
+    /* Thanks god we only use monospace for ASCII text. */
+    --font-monospace: "monospace", ui-monospace, "Cascadia Mono", Consolas, monospace;
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -29,7 +34,7 @@
 body {
     background: var(--body-background);
     min-height: 100%;
-    font-family: Microsoft Yahei, MS Gothic, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, PingFang SC, Segoe UI, Roboto, Helvetica Neue, Arial, Noto Sans, sans-serif;
+    font-family: var(--font-normal);
     font-size: 16px;
     margin: 0;
 }
