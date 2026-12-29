@@ -39,6 +39,7 @@ type Handler struct {
 	enableWebui            bool
 	allowPropfindInfDepth  bool
 	enableContentTypeProbe bool
+	emitETagWeakPrefix     bool
 	errorHandler           internalerror.ErrorHandler
 }
 
@@ -47,6 +48,7 @@ func NewHandler(c config.Webdav, errorHandler internalerror.ErrorHandler) (h *Ha
 		enableWebui:            c.Webui.Enable,
 		allowPropfindInfDepth:  c.AllowPropfindInfDepth,
 		enableContentTypeProbe: c.EnableContentTypeProbe,
+		emitETagWeakPrefix:     c.EmitETagWeakPrefix,
 		errorHandler:           errorHandler,
 	}
 	return
@@ -107,6 +109,9 @@ func (h *Handler) handleOptions(rsp http.ResponseWriter, req *http.Request, user
 	st := user.Storage
 	path := st.Path + req.URL.Path
 
+	if status, err := h.checkPath(req, st); status != 0 {
+		return status, err
+	}
 	var allow string
 	if fi, err := os.Stat(path); err == nil {
 		if fi.IsDir() {
@@ -168,6 +173,22 @@ func (h *Handler) handleGetHead(rsp http.ResponseWriter, req *http.Request, st *
 		return http.StatusMethodNotAllowed, nil
 	}
 
+	if status := h.checkConditions(req, st, fi); status != 0 {
+		return status, nil
+	}
+	rsp.Header().Set("ETag", h.etag(fi))
+	// If-Match already passed our compatibility comparison. Preserve its
+	// precedence over If-Unmodified-Since when ServeContent checks again.
+	if req.Header.Values("If-Match") != nil || len(req.Header.Values("If-None-Match")) > 1 {
+		req = req.Clone(req.Context())
+		if req.Header.Values("If-Match") != nil {
+			req.Header.Set("If-Match", "*")
+		}
+		if values := req.Header.Values("If-None-Match"); len(values) > 1 {
+			req.Header.Set("If-None-Match", strings.Join(values, ","))
+		}
+	}
+
 	if uq := req.URL.Query(); uq.Has("download") {
 		dqtext := uq.Get("download")
 
@@ -208,13 +229,17 @@ func (h *Handler) handleDelete(_ http.ResponseWriter, req *http.Request, st *sto
 	// "godoc os RemoveAll" says that "If the path does not exist, RemoveAll
 	// returns nil (no error)." WebDAV semantics are that it should return a
 	// "404 Not Found". We therefore have to Stat before we RemoveAll.
-	if _, err := os.Stat(path); err != nil {
+	fi, err := os.Stat(path)
+	if err != nil {
 		if os.IsNotExist(err) {
 			return http.StatusNotFound, nil
 		} else if os.IsPermission(err) {
 			return http.StatusForbidden, nil
 		}
 		return http.StatusInternalServerError, err
+	}
+	if status := h.checkConditions(req, st, fi); status != 0 {
+		return status, nil
 	}
 	if err := os.RemoveAll(path); err != nil {
 		if os.IsPermission(err) {
@@ -225,82 +250,102 @@ func (h *Handler) handleDelete(_ http.ResponseWriter, req *http.Request, st *sto
 	return http.StatusNoContent, nil
 }
 
-func (h *Handler) handlePut(_ http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
+func (h *Handler) handlePut(rsp http.ResponseWriter, req *http.Request, st *storage.Storage) (int, error) {
+	ranges := req.Header.Values("Content-Range")
+	if len(ranges) > 1 {
+		return http.StatusBadRequest, nil
+	}
+	partial := len(ranges) == 1
+	var off writeOffset
+	if partial {
+		// Apache mod_dav partial PUT.
+		var err error
+		off, err = parseContentRange(ranges[0])
+		if err != nil {
+			return http.StatusBadRequest, nil
+		}
+	}
+
+	f, status, err := h.openPut(req, st, partial)
+	if f == nil {
+		return status, err
+	}
+	if partial {
+		if _, err := f.Seek(off.offset, off.whence); err != nil {
+			_ = f.Close()
+			return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
+		}
+	}
+	return h.writeBody(rsp, req, f, status)
+}
+
+// Open existing files without truncation until all conditions have passed.
+// When the target is absent, create it exclusively after checking conditions.
+func (h *Handler) openPut(req *http.Request, st *storage.Storage, partial bool) (*os.File, int, error) {
 	path := st.Path + req.URL.Path
-
-	contentRanges := req.Header.Values("Content-Range")
-	if len(contentRanges) > 1 {
-		return http.StatusBadRequest, nil
-	}
-	if len(contentRanges) == 1 {
-		return h.handlePartialPut(req, path, contentRanges[0])
-	}
-	return h.handleEntirePut(req, path)
-}
-
-func (h *Handler) handleEntirePut(req *http.Request, path string) (status int, err error) {
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, 0666)
-	if err != nil {
-		if os.IsPermission(err) {
-			return http.StatusForbidden, nil
+	conditional := hasConditions(req.Header)
+	var f *os.File
+	var err error
+	switch {
+	case !conditional && !partial:
+		f, err = openDestination(path, 0666, true)
+	case !conditional:
+		f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
+		if os.IsExist(err) {
+			f, err = os.OpenFile(path, os.O_WRONLY, 0)
+			if err == nil {
+				return f, http.StatusNoContent, nil
+			}
+		}
+	case onlyCreate(req.Header):
+		f, err = openDestination(path, 0666, false)
+	default:
+		f, err = os.OpenFile(path, os.O_WRONLY, 0)
+		if err == nil {
+			if status, checkErr := h.checkFile(req, st, f); status != 0 {
+				_ = f.Close()
+				return nil, status, checkErr
+			}
+			if partial {
+				return f, http.StatusNoContent, nil
+			}
+			if err = f.Truncate(0); err != nil {
+				_ = f.Close()
+				return nil, noSpaceOrTooLarge(err, http.StatusInternalServerError), err
+			}
 		} else if os.IsNotExist(err) {
-			return http.StatusConflict, nil
-		} else {
-			// Section 9.7.2 does not define the behavior of 'PUT'ing an
-			// existing directory. In most operating systems the 'OpenFile'
-			// will fail and reach here
-			return noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
+			if status := h.checkConditions(req, st, nil); status != 0 {
+				return nil, status, nil
+			}
+			f, err = openDestination(path, 0666, false)
 		}
 	}
-
-	_, copyErr := io.Copy(f, req.Body)
-	closeErr := f.Close()
-	if err = cmp.Or(copyErr, closeErr); err != nil {
-		return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
-	}
-
-	return http.StatusCreated, nil
-}
-
-// follow Apache mod_dav PUT with Content-Range
-func (h *Handler) handlePartialPut(req *http.Request, path, contentRange string) (status int, err error) {
-	off, err := parseContentRange(contentRange)
-	if err != nil {
-		return http.StatusBadRequest, nil
-	}
-
-	created := false
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
 	if err == nil {
-		created = true
-	} else if os.IsExist(err) {
-		f, err = os.OpenFile(path, os.O_WRONLY, 0666)
+		return f, http.StatusCreated, nil
 	}
-	if err != nil {
-		if os.IsPermission(err) {
-			return http.StatusForbidden, nil
-		} else if os.IsNotExist(err) {
-			return http.StatusConflict, nil
-		} else {
-			return noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
-		}
+	switch {
+	case os.IsExist(err):
+		return nil, http.StatusPreconditionFailed, nil
+	case os.IsPermission(err):
+		return nil, http.StatusForbidden, nil
+	case os.IsNotExist(err):
+		return nil, http.StatusConflict, nil
+	default:
+		return nil, noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
 	}
+}
 
-	if _, seekErr := f.Seek(off.offset, off.whence); seekErr != nil {
-		_ = f.Close()
-		return noSpaceOrTooLarge(seekErr, http.StatusInternalServerError), seekErr
+func (h *Handler) writeBody(rsp http.ResponseWriter, req *http.Request, f *os.File, status int) (int, error) {
+	_, err := io.Copy(f, req.Body)
+	var fi os.FileInfo
+	if err == nil {
+		fi, err = f.Stat()
 	}
-
-	_, copyErr := io.Copy(f, req.Body)
-	closeErr := f.Close()
-	if err = cmp.Or(copyErr, closeErr); err != nil {
+	if err = cmp.Or(err, f.Close()); err != nil {
 		return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
 	}
-
-	if created {
-		return http.StatusCreated, nil
-	}
-	return http.StatusNoContent, nil
+	rsp.Header().Set("ETag", h.etag(fi))
+	return status, nil
 }
 
 // follow https://sabre.io/dav/http-patch/
@@ -336,6 +381,10 @@ func (h *Handler) handlePatch(rsp http.ResponseWriter, req *http.Request, st *st
 		}
 	}
 
+	if status, err := h.checkFile(req, st, f); status != 0 {
+		_ = f.Close()
+		return status, err
+	}
 	if _, seekErr := f.Seek(off.offset, off.whence); seekErr != nil {
 		_ = f.Close()
 		if off.whence == io.SeekEnd && off.offset < 0 {
@@ -344,13 +393,7 @@ func (h *Handler) handlePatch(rsp http.ResponseWriter, req *http.Request, st *st
 		return noSpaceOrTooLarge(seekErr, http.StatusInternalServerError), seekErr
 	}
 
-	_, copyErr := io.Copy(f, req.Body)
-	closeErr := f.Close()
-	if err = cmp.Or(copyErr, closeErr); err != nil {
-		return noSpaceOrTooLarge(err, http.StatusInternalServerError), err
-	}
-
-	return http.StatusOK, nil
+	return h.writeBody(rsp, req, f, http.StatusOK)
 }
 
 func (h *Handler) handleMkcol(_ http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
@@ -358,6 +401,9 @@ func (h *Handler) handleMkcol(_ http.ResponseWriter, req *http.Request, st *stor
 
 	if req.ContentLength > 0 {
 		return http.StatusUnsupportedMediaType, nil
+	}
+	if status, err := h.checkPath(req, st); status != 0 {
+		return status, err
 	}
 	if err := os.Mkdir(path, 0777); err != nil {
 		if os.IsPermission(err) {
@@ -405,6 +451,9 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, req *http.Request, st *s
 				return http.StatusBadRequest, errInvalidDepth
 			}
 		}
+		if status, err := h.checkPath(req, st); status != 0 {
+			return status, err
+		}
 		return copyFiles(src, dst, req.Header.Get("Overwrite") != "F", depth, 0)
 	}
 
@@ -415,6 +464,9 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, req *http.Request, st *s
 		if parseDepth(hdr) != infiniteDepth {
 			return http.StatusBadRequest, errInvalidDepth
 		}
+	}
+	if status, err := h.checkPath(req, st); status != 0 {
+		return status, err
 	}
 	return moveFiles(src, dst, req.Header.Get("Overwrite") != "F")
 }
@@ -451,6 +503,9 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 		return
 	}
 
+	if status := h.checkConditions(req, st, fi); status != 0 {
+		return status, nil
+	}
 	rsp.WriteHeader(http.StatusMultiStatus)
 	templates.WritePropfindBegin(rsp)
 	walkErr := walkFS(depth, st.Path, req.URL.Path, fi, func(reqPath string, info os.FileInfo, err error) error {
@@ -479,7 +534,7 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 				}
 			}
 		}
-		templates.WritePropfindItemOKResponse(rsp, reqPath, info, h.enableContentTypeProbe, totalBytes, availBytes)
+		templates.WritePropfindItemOKResponse(rsp, reqPath, info, h.etag(info), h.enableContentTypeProbe, totalBytes, availBytes)
 		return nil
 	})
 	templates.WritePropfindEnd(rsp)

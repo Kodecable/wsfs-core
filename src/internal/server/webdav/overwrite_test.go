@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -127,6 +128,73 @@ func TestCopyDanglingSymlink(t *testing.T) {
 		t.Fatalf("unexpected symlink target: %v", err)
 	}
 	if data, err := os.ReadFile(target); err != nil || string(data) != "new" {
+		t.Fatalf("target = %q, %v", data, err)
+	}
+}
+
+func TestPutIfNoneMatch(t *testing.T) {
+	for _, method := range []string{"PUT", "partial PUT"} {
+		t.Run(method, func(t *testing.T) {
+			send, _ := conditionClient(t, false)
+			put := func(body, condition string, want int) {
+				t.Helper()
+				var headers []string
+				if method == "partial PUT" {
+					headers = append(headers, "Content-Range", "bytes 0-2/*")
+				}
+				if condition != "" {
+					headers = append(headers, "If-None-Match", condition)
+				}
+				send("PUT", "/target", body, want, headers...)
+			}
+			put("old", "*", 201)
+			put("bad", "*", 412)
+			if got := send("GET", "/target", "", 200).Body.String(); got != "old" {
+				t.Fatalf("target changed to %q", got)
+			}
+			status := 201
+			if method == "partial PUT" {
+				status = 204
+			}
+			put("new", `"other"`, status)
+			put("end", "", status)
+			if got := send("GET", "/target", "", 200).Body.String(); got != "end" {
+				t.Fatalf("target = %q", got)
+			}
+		})
+	}
+}
+
+func TestConcurrentCreateOnly(t *testing.T) {
+	h, user, dir := newTestHandler(t)
+	const writers = 8
+	results := make(chan int, writers)
+	start := make(chan struct{})
+	for range writers {
+		go func() {
+			req := httptest.NewRequest("PUT", "/target", strings.NewReader("complete"))
+			req.Header.Set("If-None-Match", "*")
+			rec := httptest.NewRecorder()
+			<-start
+			h.ServeHTTP(rec, req, user)
+			results <- rec.Code
+		}()
+	}
+	close(start)
+	created := 0
+	for range writers {
+		switch status := <-results; status {
+		case http.StatusCreated:
+			created++
+		case http.StatusPreconditionFailed:
+		default:
+			t.Errorf("unexpected PUT status %d", status)
+		}
+	}
+	if created != 1 {
+		t.Fatalf("got %d successful creates", created)
+	}
+	if data, err := os.ReadFile(filepath.Join(dir, "target")); err != nil || string(data) != "complete" {
 		t.Fatalf("target = %q, %v", data, err)
 	}
 }

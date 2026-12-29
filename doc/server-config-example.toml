@@ -36,6 +36,10 @@ Enable = true
 # instead of trying to display them.
 #EnableContentTypeProbe = true
 
+# Include W/ in file ETags. WSFS provides weak validators in both modes.
+# The default omits the prefix for compatibility with WebDAV clients.
+#EmitETagWeakPrefix = false
+
 # For debugging only; not recommended for production use.
 #AllowPropfindInfDepth = false
 

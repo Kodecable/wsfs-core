@@ -14,6 +14,7 @@ var Default = Server{
 	Webdav: Webdav{
 		Enable:                 true,
 		EnableContentTypeProbe: false,
+		EmitETagWeakPrefix:     false,
 		AllowPropfindInfDepth:  false,
 		Webui: Webui{
 			Enable:       true,

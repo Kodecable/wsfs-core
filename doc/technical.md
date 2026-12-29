@@ -6,9 +6,15 @@
 
 ### WebDAV
 
-This server supports full WebDAV Class 1 without properties and locks. It ignores lock conditions and does not support the `LOCK`/`UNLOCK` methods. It responds with limited properties (`resourcetype`, `getcontenttype`, `getcontentlength`, `displayname`, `getlastmodified`) and ignores the `PROPPATCH` method.
+This server supports WebDAV Class 1 with a limited set of properties (`resourcetype`, `getcontenttype`, `getcontentlength`, `getetag`, `displayname`, and `getlastmodified`). It does not persist changes requested by `PROPPATCH` or support `LOCK` and `UNLOCK`.
 
 This server supports the `PATCH` method for [sabre/dav partial update](https://sabre.io/dav/http-patch/), as well as Apache `mod_dav`-style partial `PUT` with a `Content-Range` header. In both partial write modes, the range header determines the write start offset. The server intentionally does not enforce a match between Content-Length and the specified range length.
+
+#### ETag and Conditional Request
+
+This server provides **weak validation only**. Treat entity tags as opaque values. File responses to `GET`, `HEAD`, `PUT`, and `PATCH` include an `ETag`. The `getetag` property in `PROPFIND` uses the same value. Directories have no ETag. By default WSFS omits the `W/` prefix for compatibility with WebDAV clients. Set `EmitETagWeakPrefix = true` in `[Webdav]` to emit it.
+
+WSFS ignores the `W/` prefix when comparing entity tags in `If-Match`, `If-None-Match`, and WebDAV `If`. This deliberately relaxes the HTTP strong comparison requirement for `If-Match`. For downloads, `If-Range` retains the standard strong comparison rule. WSFS always treats locks as unlocked in WebDAV `if`.
 
 #### Download Query
 

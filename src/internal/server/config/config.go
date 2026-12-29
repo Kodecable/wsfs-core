@@ -19,6 +19,7 @@ type Webdav struct {
 	Enable                 bool
 	AllowPropfindInfDepth  bool
 	EnableContentTypeProbe bool
+	EmitETagWeakPrefix     bool
 	Webui                  Webui
 }
 

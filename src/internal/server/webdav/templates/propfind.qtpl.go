@@ -8,9 +8,10 @@ package templates
 import (
 	"net/http"
 	"os"
+)
 
 //line propfind.qtpl:8
-
+import (
 	qtio422016 "io"
 
 	qt422016 "github.com/valyala/quicktemplate"
@@ -89,7 +90,7 @@ func PropfindEnd() string {
 }
 
 //line propfind.qtpl:17
-func StreamPropfindItemOKResponse(qw422016 *qt422016.Writer, name string, fi os.FileInfo, enableContentTypeProbe bool, total, avail uint64) {
+func StreamPropfindItemOKResponse(qw422016 *qt422016.Writer, name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) {
 //line propfind.qtpl:17
 	qw422016.N().S(`<D:response><D:href>`)
 //line propfind.qtpl:19
@@ -125,99 +126,103 @@ func StreamPropfindItemOKResponse(qw422016 *qt422016.Writer, name string, fi os.
 //line propfind.qtpl:36
 		qw422016.N().DL(fi.Size())
 //line propfind.qtpl:36
-		qw422016.N().S(`</D:getcontentlength>`)
+		qw422016.N().S(`</D:getcontentlength><D:getetag>`)
 //line propfind.qtpl:37
-	}
+		qw422016.N().S(etag)
+//line propfind.qtpl:37
+		qw422016.N().S(`</D:getetag>`)
 //line propfind.qtpl:38
+	}
+//line propfind.qtpl:39
 	if total != 0 {
-//line propfind.qtpl:38
+//line propfind.qtpl:39
 		qw422016.N().S(`<D:quota-available-bytes>`)
-//line propfind.qtpl:39
+//line propfind.qtpl:40
 		qw422016.N().DUL(avail)
-//line propfind.qtpl:39
+//line propfind.qtpl:40
 		qw422016.N().S(`</D:quota-available-bytes><D:quota-used-bytes>`)
-//line propfind.qtpl:40
+//line propfind.qtpl:41
 		qw422016.N().DUL(total - avail)
-//line propfind.qtpl:40
+//line propfind.qtpl:41
 		qw422016.N().S(`</D:quota-used-bytes>`)
-//line propfind.qtpl:41
+//line propfind.qtpl:42
 	}
-//line propfind.qtpl:41
+//line propfind.qtpl:42
 	qw422016.N().S(`<D:displayname>`)
-//line propfind.qtpl:42
+//line propfind.qtpl:43
 	qw422016.E().S(fileDisplayName(name))
-//line propfind.qtpl:42
+//line propfind.qtpl:43
 	qw422016.N().S(`</D:displayname><D:getlastmodified>`)
-//line propfind.qtpl:43
+//line propfind.qtpl:44
 	qw422016.N().S(fi.ModTime().UTC().Format(http.TimeFormat))
-//line propfind.qtpl:43
+//line propfind.qtpl:44
 	qw422016.N().S(`</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
-//line propfind.qtpl:48
+//line propfind.qtpl:49
 }
 
-//line propfind.qtpl:48
-func WritePropfindItemOKResponse(qq422016 qtio422016.Writer, name string, fi os.FileInfo, enableContentTypeProbe bool, total, avail uint64) {
-//line propfind.qtpl:48
+//line propfind.qtpl:49
+func WritePropfindItemOKResponse(qq422016 qtio422016.Writer, name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) {
+//line propfind.qtpl:49
 	qw422016 := qt422016.AcquireWriter(qq422016)
-//line propfind.qtpl:48
-	StreamPropfindItemOKResponse(qw422016, name, fi, enableContentTypeProbe, total, avail)
-//line propfind.qtpl:48
+//line propfind.qtpl:49
+	StreamPropfindItemOKResponse(qw422016, name, fi, etag, enableContentTypeProbe, total, avail)
+//line propfind.qtpl:49
 	qt422016.ReleaseWriter(qw422016)
-//line propfind.qtpl:48
+//line propfind.qtpl:49
 }
 
-//line propfind.qtpl:48
-func PropfindItemOKResponse(name string, fi os.FileInfo, enableContentTypeProbe bool, total, avail uint64) string {
-//line propfind.qtpl:48
+//line propfind.qtpl:49
+func PropfindItemOKResponse(name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) string {
+//line propfind.qtpl:49
 	qb422016 := qt422016.AcquireByteBuffer()
-//line propfind.qtpl:48
-	WritePropfindItemOKResponse(qb422016, name, fi, enableContentTypeProbe, total, avail)
-//line propfind.qtpl:48
+//line propfind.qtpl:49
+	WritePropfindItemOKResponse(qb422016, name, fi, etag, enableContentTypeProbe, total, avail)
+//line propfind.qtpl:49
 	qs422016 := string(qb422016.B)
-//line propfind.qtpl:48
+//line propfind.qtpl:49
 	qt422016.ReleaseByteBuffer(qb422016)
-//line propfind.qtpl:48
+//line propfind.qtpl:49
 	return qs422016
-//line propfind.qtpl:48
+//line propfind.qtpl:49
 }
 
-//line propfind.qtpl:50
+//line propfind.qtpl:51
 func StreamPropfindItemBadResponse(qw422016 *qt422016.Writer, name string, str string) {
-//line propfind.qtpl:50
+//line propfind.qtpl:51
 	qw422016.N().S(`<D:response><D:href>`)
-//line propfind.qtpl:52
+//line propfind.qtpl:53
 	qw422016.N().S(escapeWebdavHref(name))
-//line propfind.qtpl:52
+//line propfind.qtpl:53
 	qw422016.N().S(`</D:href><D:propstat><D:status>`)
-//line propfind.qtpl:54
+//line propfind.qtpl:55
 	qw422016.E().S(str)
-//line propfind.qtpl:54
+//line propfind.qtpl:55
 	qw422016.N().S(`</D:status></D:propstat></D:response>`)
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 }
 
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 func WritePropfindItemBadResponse(qq422016 qtio422016.Writer, name string, str string) {
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	qw422016 := qt422016.AcquireWriter(qq422016)
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	StreamPropfindItemBadResponse(qw422016, name, str)
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	qt422016.ReleaseWriter(qw422016)
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 }
 
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 func PropfindItemBadResponse(name string, str string) string {
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	qb422016 := qt422016.AcquireByteBuffer()
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	WritePropfindItemBadResponse(qb422016, name, str)
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	qs422016 := string(qb422016.B)
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	qt422016.ReleaseByteBuffer(qb422016)
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 	return qs422016
-//line propfind.qtpl:57
+//line propfind.qtpl:58
 }
