@@ -32,6 +32,8 @@ const I18nText = (() => {
             "Close": "关闭",
             "Upload failed": "上传失败",
             "Create folder failed": "创建文件夹失败",
+            "Copy failed": "拷贝失败",
+            "Delete failed": "删除失败",
             "Connection failed": "连接失败",
             "Invalid name": "名称无效",
             "Download": "下载",
@@ -146,6 +148,13 @@ class Dialog {
         await Promise.allSettled(transitions.map(animation => animation.finished))
         dialog.close(value)
     }
+}
+
+async function errorDialog(message) {
+    const dialog = new Dialog(I18nText("Error(s) occurred"), "errorIcon", "<p></p>",
+        iconButton("Close", "closeIcon"))
+    $("p", dialog.element).textContent = message
+    await dialog.open()
 }
 
 async function inputDialog(title, icon, label, value) {

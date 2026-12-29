@@ -113,7 +113,7 @@ class DirectoryPage {
             try {
                 changed = await action(this.directory)
             } catch (error) {
-                alert(error.message)
+                await errorDialog(error.message)
             }
             if (changed || location.href !== initialURL) await this.#refresh()
         } finally {
@@ -261,12 +261,15 @@ async function uploadFile(file, directory, conflicts, onProgress) {
     // reports a network error instead of exposing the conflict to XHR.
     const first = file.slice(0, 128 * 1024)
     const chunkSize = 64 * 1024 * 1024
-    const url = await conflicts.write(directory, file.name, false, (target, overwrite) =>
-        putFirstChunk(target, first, overwrite, onProgress))
+    let name = file.name
+    const url = await conflicts.write(directory, file.name, false, (target, overwrite, candidate) => {
+        name = candidate
+        return putFirstChunk(target, first, overwrite, loaded => onProgress(name, loaded))
+    })
     if (!url) return
     for (let offset = first.size; offset < file.size; offset += chunkSize) {
         const chunk = file.slice(offset, offset + chunkSize)
-        const progress = loaded => onProgress(offset + loaded)
+        const progress = loaded => onProgress(name, offset + loaded)
         await patchChunk(url, chunk, offset, progress)
     }
 }
@@ -304,13 +307,22 @@ class TransferProgress {
     }
 }
 
-async function withProgress(title, icon, action) {
+async function withProgress(title, icon, failure, action) {
     const dialog = new ProgressDialog(I18nText(title), icon)
     const closed = dialog.open()
+    let currentName
+    const update = (name, fraction, eta) => {
+        currentName = name
+        dialog.update(name, fraction, eta)
+    }
+    const report = error => {
+        const message = `${I18nText(failure)} (${error.message})`
+        dialog.error(currentName ? `${message}: ${currentName}` : message)
+    }
     try {
-        await action(dialog)
+        await action(update, report)
     } catch (error) {
-        dialog.error(error.message)
+        report(error)
     } finally {
         dialog.finish()
         await closed
@@ -323,13 +335,9 @@ async function newFolder(directory) {
     const name = await inputDialog(I18nText("New folder"), "newFolderIcon",
         I18nText("New folder name:"), "new folder")
     if (name === null) return false
-    return withProgress("Creating", "newFolderIcon", async dialog => {
-        dialog.update(name)
-        try {
-            await webdav.mkdir(childURL(directory, name, true))
-        } catch (error) {
-            dialog.error(`${I18nText("Create folder failed")} (${error.message}): ${name}`)
-        }
+    return withProgress("Creating", "newFolderIcon", "Create folder failed", async update => {
+        update(name)
+        await webdav.mkdir(childURL(directory, name, true))
     })
 }
 
@@ -347,21 +355,22 @@ function selectFiles() {
 async function upload(directory, files) {
     if (!files) files = await selectFiles()
     if (!files.length) return false
-    return withProgress("Uploading", "uploadFileIcon", async dialog => {
+    return withProgress("Uploading", "uploadFileIcon", "Upload failed", async (update, report) => {
         const total = files.reduce((sum, file) => sum + file.size, 0)
         const conflicts = new ConflictPolicy()
         const progress = new TransferProgress()
         let completed = 0
         for (const file of files) {
-            const update = loaded => {
+            const onProgress = (name, loaded) => {
                 const value = completed + loaded
-                dialog.update(file.name, total ? value / total : 0, progress.eta(value, total))
+                update(name, total ? value / total : 0, progress.eta(value, total))
             }
             try {
-                await uploadFile(file, directory, conflicts, update)
+                onProgress(file.name, 0)
+                await uploadFile(file, directory, conflicts, onProgress)
                 completed += file.size
             } catch (error) {
-                dialog.error(`${I18nText("Upload failed")} (${error.message}): ${file.name}`)
+                report(error)
             }
         }
     })
@@ -401,7 +410,7 @@ class ConflictPolicy {
         for (;;) {
             const url = childURL(directory, candidate)
             try {
-                await send(url, false)
+                await send(url, false, candidate)
                 return url
             } catch (error) {
                 if (error.status !== 412) throw error
@@ -414,7 +423,7 @@ class ConflictPolicy {
             }
             if (choice === "skip") return null
             if (choice === "overwrite") {
-                await send(url, true)
+                await send(url, true, candidate)
                 return url
             }
             candidate = siblingName(candidate, folder)
@@ -424,10 +433,11 @@ class ConflictPolicy {
 
 async function copyEntry(directory, entry) {
     const name = siblingName(entry.name, entry.folder, "copy")
-    return withProgress("Copying", "copyIcon", async dialog => {
-        dialog.update(name)
-        await new ConflictPolicy().write(directory, name, entry.folder,
-            (url, overwrite) => webdav.copy(entry.url, url, overwrite))
+    return withProgress("Copying", "copyIcon", "Copy failed", async update => {
+        await new ConflictPolicy().write(directory, name, entry.folder, (url, overwrite, candidate) => {
+            update(candidate)
+            return webdav.copy(entry.url, url, overwrite)
+        })
     })
 }
 
@@ -439,8 +449,8 @@ async function deleteEntry(entry) {
         iconButton("Confirm", "confirmIcon", { value: "delete" }))
     $(".dialogName", dialog.element).textContent = entry.name
     if (await dialog.open() !== "delete") return false
-    return withProgress("Deleting", "deleteIcon", async progress => {
-        progress.update(entry.name)
+    return withProgress("Deleting", "deleteIcon", "Delete failed", async update => {
+        update(entry.name)
         await webdav.remove(entry.url)
     })
 }
