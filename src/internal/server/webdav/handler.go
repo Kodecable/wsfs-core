@@ -416,7 +416,7 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, req *http.Request, st *s
 			return http.StatusBadRequest, errInvalidDepth
 		}
 	}
-	return moveFiles(src, dst, req.Header.Get("Overwrite") == "T")
+	return moveFiles(src, dst, req.Header.Get("Overwrite") != "F")
 }
 
 func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
