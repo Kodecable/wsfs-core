@@ -1,4 +1,4 @@
-/* Material Symbols Sharp, fill 1, 24px (folder, draft, create_new_folder, upload_file). See ../img/Material-Symbols-LICENSE.txt. */
+/* Material Symbols Sharp, 24px, fill 1 except edit_line (fill 0) (folder, draft, create_new_folder, upload_file, download, file_copy, delete, edit_line, skip_next, flip). See ../Material-Symbols-LICENSE.txt. */
 .path {
     color: var(--text);
     height: 24px;
@@ -61,7 +61,7 @@
     transition: background-color var(--transition-duration) linear;
 }
 
-#files tbody tr:not(.empty):hover {
+#files tbody tr:not(.empty):is(:hover, .menuTarget) {
     background-color: var(--focus);
 }
 
@@ -187,4 +187,69 @@ th[aria-sort="ascending"] button::after {
 
 .uploadFileIcon {
     background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M440-200h80v-167l64 64 56-57-160-160-160 160 57 56 63-63v167ZM160-80v-800h400l240 240v560H160Zm360-520h200L520-800v200Z'/%3E%3C/svg%3E");
+}
+
+.fileMenu {
+    --menu-spacing: 4px;
+    position: fixed;
+    inset: auto;
+    margin: 0;
+    padding: var(--menu-spacing);
+    border: 0;
+    min-width: min(10rem, 90vw);
+    max-height: 90dvh;
+    background: var(--background);
+    color: var(--text);
+    box-shadow: 0 4px 20px rgb(0 0 0 / 25%);
+}
+
+.fileMenu:popover-open {
+    display: grid;
+    gap: var(--menu-spacing);
+}
+
+.fileMenu > .button {
+    width: 100%;
+}
+
+@supports selector(:popover-open) {
+    body:not([data-readonly]) #files tbody tr:not(.empty),
+    #files tbody tr:not(.empty, .dirItem) {
+        -webkit-touch-callout: none;
+    }
+}
+
+.dialogName {
+    display: block;
+    margin-block-start: 4px;
+    white-space: pre-wrap;
+}
+
+.conflictChoice {
+    gap: 8px;
+    cursor: pointer;
+}
+
+.downloadIcon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M480-320 280-520l56-58 104 104v-326h80v326l104-104 56 58-200 200ZM160-160v-200h80v120h480v-120h80v200H160Z'/%3E%3C/svg%3E");
+}
+
+.copyIcon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M240-200v-720h360l240 240v480H240Zm320-440h200L560-840v200ZM80-40v-640h80v560h440v80H80Z'/%3E%3C/svg%3E");
+}
+
+.deleteIcon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M360-280h80v-360h-80v360Zm160 0h80v-360h-80v360ZM200-120v-600h-40v-80h200v-40h240v40h200v80h-40v600H200Z'/%3E%3C/svg%3E");
+}
+
+.renameIcon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M200-200h57l391-391-57-57-391 391v57Zm-80 80v-170l585-584 168 171-583 583H120Zm640-584-56-56 56 56Zm-141 85-28-29 57 57-29-28ZM402-120l80-80h398v80H402Z'/%3E%3C/svg%3E");
+}
+
+.skipIcon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M660-240v-480h80v480h-80Zm-440 0v-480l360 240-360 240Z'/%3E%3C/svg%3E");
+}
+
+.overwriteIcon {
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' height='24' viewBox='0 -960 960 960' width='24'%3E%3Cpath d='M600-760v-80h80v80h-80Zm0 640v-80h80v80h-80Zm160-640v-80h80v80h-80Zm0 640v-80h80v80h-80Zm0-160v-80h80v80h-80Zm0-160v-80h80v80h-80Zm0-160v-80h80v80h-80ZM360-120H120v-720h240v80H200v560h160v80Zm80 80v-880h80v880h-80Z'/%3E%3C/svg%3E");
 }

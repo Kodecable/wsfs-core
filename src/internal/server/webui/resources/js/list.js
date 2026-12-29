@@ -2,7 +2,7 @@
 
 function fileName(row) {
     // The optional trailing slash is part of the label, not the directory name.
-    const label = row.cells[0].querySelector("a").textContent
+    const label = $("a", row).textContent
     return label.endsWith("/") ? label.slice(0, -1) : label
 }
 
@@ -22,7 +22,7 @@ class FileList {
         const body = this.table.tBodies[0]
         const empty = body.rows[0].classList.contains("empty")
         for (const header of this.table.tHead.rows[0].cells) {
-            header.querySelector("button").disabled = empty
+            $("button", header).disabled = empty
             if (empty) header.removeAttribute("aria-sort")
         }
         if (empty) {
@@ -82,6 +82,7 @@ class DirectoryPage {
         this.readOnly = document.body.hasAttribute("data-readonly")
         this.list = list
         this.directory = new URL(".", location.href)
+        if (HTMLElement.prototype.showPopover) this.menu = new FileMenu(this)
         main.addEventListener("click", event => {
             const link = event.target.closest("a")
             if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey ||
@@ -130,20 +131,21 @@ class DirectoryPage {
     }
 
     async #load(url, push) {
+        this.menu?.hide()
         this.#request?.abort()
         const request = this.#request = new AbortController()
         // On popstate the URL has already changed. Until the new listing arrives,
         // relative links in the old one would resolve against the wrong directory.
         if (!push) this.main.inert = true
-        const toolbar = this.main.querySelector(".toolbar")
+        const toolbar = $(".toolbar", this.main)
         if (toolbar) toolbar.inert = true
         try {
             const response = await fetch(url, { signal: request.signal })
             if (response.status !== 200 || response.redirected) throw new Error("Navigation failed")
             const page = new DOMParser().parseFromString(await response.text(), "text/html")
             if (request.signal.aborted) return
-            const path = page.querySelector(".path")
-            const body = page.querySelector("#files tbody")
+            const path = $(".path", page)
+            const body = $("#files tbody", page)
             if (!path || !body || page.body.dataset.cacheid !== document.body.dataset.cacheid ||
                 page.body.hasAttribute("data-readonly") !== this.readOnly)
                 throw new Error("Page changed")
@@ -151,7 +153,7 @@ class DirectoryPage {
             if (push) history.pushState(null, "", url)
             this.directory = new URL(".", url)
             document.title = page.title
-            this.main.querySelector(".path").replaceWith(path)
+            $(".path", this.main).replaceWith(path)
             I18nTree(body)
             this.list.table.tBodies[0].replaceWith(body)
             this.list.initialize()
@@ -181,7 +183,11 @@ function request(method, url, body, headers, onProgress) {
         if (onProgress) xhr.upload.onprogress = event => onProgress(event.loaded)
         xhr.onloadend = () => {
             if (xhr.status >= 200 && xhr.status < 300) resolve()
-            else reject(new Error(xhr.status || I18nText("Connection failed")))
+            else {
+                const error = new Error(xhr.status || I18nText("Connection failed"))
+                error.status = xhr.status
+                reject(error)
+            }
         }
         xhr.send(body)
     })
@@ -191,8 +197,17 @@ const webdav = {
     mkdir(url) {
         return request("MKCOL", url, null, {})
     },
-    put(url, chunk, progress) {
-        return request("PUT", url, chunk, { Overwrite: "T" }, progress)
+    remove(url) {
+        return request("DELETE", url, null, {})
+    },
+    copy(source, destination, overwrite) {
+        return request("COPY", source, null, {
+            Destination: destination.pathname,
+            Overwrite: overwrite ? "T" : "F",
+        })
+    },
+    put(url, chunk, overwrite, progress) {
+        return request("PUT", url, chunk, overwrite ? {} : { "If-None-Match": "*" }, progress)
     },
     patch(url, chunk, offset, progress) {
         return request("PATCH", url, chunk, {
@@ -202,26 +217,58 @@ const webdav = {
     },
 }
 
-async function uploadFile(file, url, onProgress) {
+const maxUploadRetries = 3
+const transientStatus = new Set([0, 408, 429, 502, 503, 504])
+
+function retryDelay(attempt) {
+    return new Promise(resolve => setTimeout(resolve, 500 * 2 ** attempt))
+}
+
+async function putFirstChunk(url, chunk, overwrite, progress) {
+    let previousError
+    for (let attempt = 0; ; attempt++) {
+        progress(0)
+        try {
+            return await webdav.put(url, chunk, overwrite, progress)
+        } catch (error) {
+            // A previous PUT may have created a partial file. Never apply a
+            // remembered conflict choice to an uncertain write.
+            if (previousError && error.status === 412) throw previousError
+            if (!transientStatus.has(error.status) || attempt === maxUploadRetries) throw error
+            previousError = error
+            await retryDelay(attempt)
+        }
+    }
+}
+
+async function patchChunk(url, chunk, offset, progress) {
+    for (let attempt = 0; ; attempt++) {
+        try {
+            return await webdav.patch(url, chunk, offset, progress)
+        } catch (error) {
+            // A fixed offset lets us replay even a partially written chunk.
+            if (attempt === maxUploadRetries ||
+                (error.status !== 500 && !transientStatus.has(error.status))) throw error
+            progress(0)
+            await retryDelay(attempt)
+        }
+    }
+}
+
+async function uploadFile(file, directory, conflicts, onProgress) {
+    // Keep the first PUT below Go's HTTP/1.1 unread-body limit (256 KiB).
+    // Otherwise an early 412 can close the connection mid-upload and Firefox
+    // reports a network error instead of exposing the conflict to XHR.
+    const first = file.slice(0, 128 * 1024)
     const chunkSize = 64 * 1024 * 1024
-    const maxRetries = 3
-    let offset = 0
-    // Empty files need one PUT. An exact multiple needs no trailing PATCH.
-    do {
+    const url = await conflicts.write(directory, file.name, false, (target, overwrite) =>
+        putFirstChunk(target, first, overwrite, onProgress))
+    if (!url) return
+    for (let offset = first.size; offset < file.size; offset += chunkSize) {
         const chunk = file.slice(offset, offset + chunkSize)
         const progress = loaded => onProgress(offset + loaded)
-        for (let attempt = 0; ; attempt++) {
-            try {
-                if (offset === 0) await webdav.put(url, chunk, progress)
-                else await webdav.patch(url, chunk, offset, progress)
-                break
-            } catch (error) {
-                if (attempt === maxRetries) throw error
-                progress(0)
-            }
-        }
-        offset += chunk.size
-    } while (offset < file.size)
+        await patchChunk(url, chunk, offset, progress)
+    }
 }
 
 function formatSeconds(seconds) {
@@ -302,6 +349,7 @@ async function upload(directory, files) {
     if (!files.length) return false
     return withProgress("Uploading", "uploadFileIcon", async dialog => {
         const total = files.reduce((sum, file) => sum + file.size, 0)
+        const conflicts = new ConflictPolicy()
         const progress = new TransferProgress()
         let completed = 0
         for (const file of files) {
@@ -309,9 +357,8 @@ async function upload(directory, files) {
                 const value = completed + loaded
                 dialog.update(file.name, total ? value / total : 0, progress.eta(value, total))
             }
-            update(0)
             try {
-                await uploadFile(file, childURL(directory, file.name), update)
+                await uploadFile(file, directory, conflicts, update)
                 completed += file.size
             } catch (error) {
                 dialog.error(`${I18nText("Upload failed")} (${error.message}): ${file.name}`)
@@ -320,16 +367,234 @@ async function upload(directory, files) {
     })
 }
 
+function siblingName(name, folder, suffix) {
+    const dot = folder ? -1 : name.indexOf(".")
+    const split = dot > 0 ? dot : name.length
+    let stem = name.slice(0, split)
+    if (suffix === undefined) {
+        const match = /\(([0-9]+)\)$/.exec(stem)
+        suffix = match ? BigInt(match[1]) + 1n : 1
+        if (match) stem = stem.slice(0, match.index)
+    }
+    return `${stem}(${suffix})${name.slice(split)}`
+}
+
+async function askConflict(name) {
+    const dialog = new Dialog(I18nText("Name conflict"), "errorIcon",
+        `<p><span data-t>Already exists</span>:<bdi class="dialogName"></bdi></p>
+         <label class="row conflictChoice"><input type="checkbox"><span data-t>Always do this for this batch</span></label>`,
+        iconButton("Skip", "skipIcon", { value: "skip", autofocus: true }),
+        iconButton("Rename", "renameIcon", { value: "rename" }),
+        iconButton("Overwrite", "overwriteIcon", { value: "overwrite" }))
+    $(".dialogName", dialog.element).textContent = name
+    const choice = await dialog.open()
+    return { choice: choice || "skip", remember: !!choice && $("input", dialog.element).checked }
+}
+
+// One policy per batch. Even a remembered overwrite starts with a protected write.
+class ConflictPolicy {
+    #choice
+
+    async write(directory, name, folder, send) {
+        let choice = this.#choice
+        let candidate = name
+        for (;;) {
+            const url = childURL(directory, candidate)
+            try {
+                await send(url, false)
+                return url
+            } catch (error) {
+                if (error.status !== 412) throw error
+            }
+
+            if (!choice) {
+                const decision = await askConflict(name)
+                choice = decision.choice
+                if (decision.remember) this.#choice = choice
+            }
+            if (choice === "skip") return null
+            if (choice === "overwrite") {
+                await send(url, true)
+                return url
+            }
+            candidate = siblingName(candidate, folder)
+        }
+    }
+}
+
+async function copyEntry(directory, entry) {
+    const name = siblingName(entry.name, entry.folder, "copy")
+    return withProgress("Copying", "copyIcon", async dialog => {
+        dialog.update(name)
+        await new ConflictPolicy().write(directory, name, entry.folder,
+            (url, overwrite) => webdav.copy(entry.url, url, overwrite))
+    })
+}
+
+async function deleteEntry(entry) {
+    const prompt = entry.folder ? "Delete this folder and all its contents?" : "Delete this file?"
+    const dialog = new Dialog(I18nText("Delete"), "deleteIcon",
+        `<p><span data-t>${prompt}</span><bdi class="dialogName"></bdi></p>`,
+        iconButton("Cancel", "closeIcon", { value: "cancel", autofocus: true }),
+        iconButton("Confirm", "confirmIcon", { value: "delete" }))
+    $(".dialogName", dialog.element).textContent = entry.name
+    if (await dialog.open() !== "delete") return false
+    return withProgress("Deleting", "deleteIcon", async progress => {
+        progress.update(entry.name)
+        await webdav.remove(entry.url)
+    })
+}
+
+class FileMenu {
+    #entry
+    #hold
+    #longPressed = false
+
+    constructor(page) {
+        this.page = page
+        const menu = this.element = document.createElement("div")
+        // Firefox can fire contextmenu on button-down. Automatic dismissal would
+        // close the menu if that same button is released just outside its edge.
+        menu.popover = "manual"
+        menu.className = "fileMenu"
+        this.download = iconButton("Download", "downloadIcon", { download: true })
+        menu.append(this.download)
+        if (!page.readOnly) {
+            menu.append(
+                iconButton("Copy", "copyIcon", { value: "copy" }),
+                iconButton("Delete", "deleteIcon", { value: "delete" }),
+            )
+        }
+        page.main.append(menu)
+        menu.addEventListener("beforetoggle", event => {
+            if (event.newState === "closed") {
+                this.#entry.row.classList.remove("menuTarget")
+                this.#entry = null
+            }
+        })
+        menu.addEventListener("click", event => this.#activate(event))
+        menu.addEventListener("keydown", event => this.#navigate(event))
+        const hideOutside = event => {
+            if (!menu.contains(event.target)) this.hide()
+        }
+        document.addEventListener("pointerdown", hideOutside, true)
+        document.addEventListener("focusin", hideOutside)
+        for (const type of ["blur", "resize", "scroll"])
+            window.addEventListener(type, () => this.hide())
+
+        const table = page.list.table
+        table.addEventListener("contextmenu", event => {
+            // Some browsers dispatch contextmenu before the hold timer fires.
+            const holding = !!this.#hold
+            this.#cancelHold()
+            const row = this.#target(event)
+            if (!row) return
+            event.preventDefault()
+            if (this.#entry?.row === row && this.#longPressed) return
+            if (holding) this.#longPressed = true
+            const rect = row.getBoundingClientRect()
+            this.show(row, event.clientX || rect.left, event.clientY || rect.bottom)
+        })
+        this.#bindTouch(table)
+    }
+
+    #target(event) {
+        if (this.page.busy || event.defaultPrevented || !window.getSelection().isCollapsed) return
+        const row = event.target.closest("tbody tr:not(.empty)")
+        if (row && !(this.page.readOnly && row.classList.contains("dirItem"))) return row
+    }
+
+    #cancelHold() {
+        clearTimeout(this.#hold)
+        this.#hold = null
+    }
+
+    #bindTouch(table) {
+        let start
+        table.addEventListener("pointerdown", event => {
+            if (event.pointerType !== "touch" || !event.isPrimary) return
+            this.#longPressed = false
+            const row = this.#target(event)
+            if (!row) return
+            start = { x: event.clientX, y: event.clientY }
+            this.#hold = setTimeout(() => {
+                this.#hold = null
+                if (!row.isConnected || this.#target(event) !== row) return
+                this.#longPressed = true
+                this.show(row, start.x, start.y)
+            }, 450)
+        })
+        table.addEventListener("pointermove", event => {
+            if (this.#hold && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 10)
+                this.#cancelHold()
+        })
+        for (const type of ["pointerup", "pointercancel"])
+            table.addEventListener(type, () => this.#cancelHold())
+        // Suppress the compatibility mouse events that would follow a long press.
+        table.addEventListener("touchend", event => {
+            if (this.#longPressed && event.cancelable) event.preventDefault()
+            this.#longPressed = false
+        }, { passive: false })
+    }
+
+    hide() {
+        this.#cancelHold()
+        if (this.#entry) this.element.hidePopover()
+    }
+
+    show(row, x, y) {
+        this.hide()
+        const menu = this.element
+        const link = $("a", row)
+        const folder = row.classList.contains("dirItem")
+        const url = new URL(link.href)
+        // Use the resource path without the navigation-only directory slash.
+        if (folder) url.pathname = url.pathname.slice(0, -1)
+        this.#entry = { name: fileName(row), folder, url, link, row }
+        this.download.hidden = folder
+        this.download.href = url.href + "?download"
+        menu.showPopover()
+        row.classList.add("menuTarget")
+        menu.style.left = Math.max(0, Math.min(x, innerWidth - menu.offsetWidth)) + "px"
+        menu.style.top = Math.max(0, Math.min(y, innerHeight - menu.offsetHeight)) + "px"
+        $(".button:not([hidden])", menu).focus({ preventScroll: true })
+    }
+
+    #activate(event) {
+        const item = event.target.closest(".button")
+        const target = this.#entry
+        if (!item || !target) return
+        this.hide()
+        if (item === this.download) return
+        if (item.value === "copy") this.page.runAction(directory => copyEntry(directory, target))
+        if (item.value === "delete") this.page.runAction(() => deleteEntry(target))
+    }
+
+    #navigate(event) {
+        if (event.key === "Escape") {
+            event.preventDefault()
+            const link = this.#entry.link
+            this.hide()
+            link.focus({ preventScroll: true })
+            return
+        }
+        if (!["ArrowUp", "ArrowDown"].includes(event.key)) return
+        event.preventDefault()
+        const items = Array.from($$(".button:not([hidden])", this.element))
+        const delta = event.key === "ArrowDown" ? 1 : -1
+        items[(items.indexOf(document.activeElement) + delta + items.length) % items.length].focus()
+    }
+}
+
 function initActions(main, page) {
     const toolbar = document.createElement("div")
     toolbar.className = "row toolbar"
-    toolbar.innerHTML = `
-        <button type="button"><span class="icon uploadFileIcon"></span><span data-t>Upload</span></button>
-        <button type="button"><span class="icon newFolderIcon"></span><span data-t>New folder</span></button>`
-    I18nTree(toolbar)
-    toolbar.children[0].addEventListener("click", () => page.runAction(upload))
-    toolbar.children[1].addEventListener("click", () => page.runAction(newFolder))
-    main.querySelector(".path").after(toolbar)
+    const uploadButton = iconButton("Upload", "uploadFileIcon")
+    const folderButton = iconButton("New folder", "newFolderIcon")
+    uploadButton.addEventListener("click", () => page.runAction(upload))
+    folderButton.addEventListener("click", () => page.runAction(newFolder))
+    toolbar.append(uploadButton, folderButton)
+    $(".path", main).after(toolbar)
 
     const mask = document.createElement("div")
     mask.id = "DropUploadMask"
@@ -362,8 +627,8 @@ function initActions(main, page) {
 }
 
 {
-    const main = document.querySelector("main")
-    const list = new FileList(document.querySelector("#files"))
+    const main = $("main")
+    const list = new FileList($("#files"))
     const page = new DirectoryPage(main, list)
     if (!page.readOnly) initActions(main, page)
 }
