@@ -51,10 +51,17 @@ func moveSourceInfo(src string) (os.FileInfo, error) {
 	return fi, err
 }
 
+func (h *Handler) remove(name string) error {
+	if h.disableRecursiveOperations {
+		return os.Remove(name)
+	}
+	return os.RemoveAll(name)
+}
+
 // moveFiles moves files and/or directories from src to dst.
 //
 // See section 9.9.4 for when various HTTP status codes apply.
-func moveFiles(src, dst string, overwrite, collection bool) (status int, err error) {
+func (h *Handler) moveFiles(src, dst string, overwrite, collection bool) (status int, err error) {
 	// A collection href ends in '/', but Rename and RemoveAll must operate
 	// on the directory entry itself, including when it is a symlink.
 	if collection && src != "/" {
@@ -71,7 +78,11 @@ func moveFiles(src, dst string, overwrite, collection bool) (status int, err err
 			return http.StatusForbidden, nil
 		}
 		created = true
-	} else if overwrite {
+	} else if !overwrite {
+		return http.StatusPreconditionFailed, os.ErrExist
+	} else if h.disableRecursiveOperations && (collection || entry.IsDir()) {
+		return http.StatusForbidden, nil
+	} else {
 		if dstPath != dst && !entry.IsDir() {
 			// A trailing slash must not cause an ordinary file to be replaced.
 			if target, err := os.Stat(dstPath); err != nil || !target.IsDir() {
@@ -82,11 +93,9 @@ func moveFiles(src, dst string, overwrite, collection bool) (status int, err err
 		// and the Overwrite header is "T", then prior to performing the move,
 		// the server must perform a DELETE with "Depth: infinity" on the
 		// destination resource.
-		if err := os.RemoveAll(dstPath); err != nil {
+		if err := h.remove(dstPath); err != nil {
 			return http.StatusForbidden, err
 		}
-	} else {
-		return http.StatusPreconditionFailed, os.ErrExist
 	}
 	if err := os.Rename(src, dstPath); err != nil {
 		return noSpaceOrTooLarge(err, http.StatusForbidden), nil
@@ -100,7 +109,7 @@ func moveFiles(src, dst string, overwrite, collection bool) (status int, err err
 // copyFiles copies files and/or directories from src to dst.
 //
 // See section 9.8.5 for when various HTTP status codes apply.
-func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (status int, err error) {
+func (h *Handler) copyFiles(src, dst string, overwrite bool, depth int, recursion int) (status int, err error) {
 	f, err := os.Open(src)
 	if err != nil {
 		return pathError(err)
@@ -110,10 +119,13 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 	if err != nil {
 		return pathError(err)
 	}
-	return copyOpened(f, fi, dst, overwrite, depth, recursion)
+	return h.copyOpened(f, fi, dst, overwrite, depth, recursion)
 }
 
-func copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite bool, depth, recursion int) (int, error) {
+func (h *Handler) copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite bool, depth, recursion int) (int, error) {
+	if h.disableRecursiveOperations && srcStat.IsDir() {
+		return http.StatusForbidden, nil
+	}
 	// TODO: RFC 4918 section 9.8.3 warns that an infinite-depth COPY
 	// of /A/ into /A/B/ can recursively copy its own destination.
 	if recursion >= recursionMax {
@@ -124,7 +136,7 @@ func copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite boo
 	srcPerm := srcStat.Mode() & os.ModePerm
 
 	created := false
-	if _, err := os.Lstat(dst); err != nil {
+	if entry, err := os.Lstat(dst); err != nil {
 		if os.IsNotExist(err) {
 			created = true
 		} else {
@@ -134,7 +146,10 @@ func copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite boo
 		if !overwrite {
 			return http.StatusPreconditionFailed, os.ErrExist
 		}
-		if err := os.RemoveAll(dst); err != nil && !os.IsNotExist(err) {
+		if h.disableRecursiveOperations && entry.IsDir() {
+			return http.StatusForbidden, nil
+		}
+		if err := h.remove(dst); err != nil && !os.IsNotExist(err) {
 			return http.StatusForbidden, err
 		}
 	}
@@ -163,7 +178,7 @@ func copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite boo
 				name := c.Name()
 				s := path.Join(src, name)
 				d := path.Join(dst, name)
-				cStatus, cErr := copyFiles(s, d, overwrite, depth, recursion)
+				cStatus, cErr := h.copyFiles(s, d, overwrite, depth, recursion)
 				if cStatus >= 400 {
 					// TODO: MultiStatus.
 					return cStatus, cErr

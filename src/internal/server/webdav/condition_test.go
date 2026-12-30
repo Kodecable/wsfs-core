@@ -14,8 +14,13 @@ import (
 
 func conditionClient(t *testing.T, weak bool) (func(string, string, string, int, ...string) *httptest.ResponseRecorder, string) {
 	t.Helper()
+	return webdavTestClient(t, config.Webdav{Enable: true, EmitETagWeakPrefix: weak})
+}
+
+func webdavTestClient(t *testing.T, c config.Webdav) (func(string, string, string, int, ...string) *httptest.ResponseRecorder, string) {
+	t.Helper()
 	_, user, dir := newTestHandler(t)
-	h, err := NewHandler(config.Webdav{Enable: true, EmitETagWeakPrefix: weak}, noopErrorHandler{})
+	h, err := NewHandler(c, noopErrorHandler{})
 	if err != nil {
 		t.Fatal(err)
 	}

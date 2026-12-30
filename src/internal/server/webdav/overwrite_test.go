@@ -115,13 +115,14 @@ func TestCopyDanglingSymlink(t *testing.T) {
 	if err := os.Symlink("missing", target); err != nil {
 		t.Skipf("cannot create symlink: %v", err)
 	}
-	if status, err := copyFiles(source, target, false, 0, 0); status != http.StatusPreconditionFailed {
+	h := &Handler{}
+	if status, err := h.copyFiles(source, target, false, 0, 0); status != http.StatusPreconditionFailed {
 		t.Fatalf("got %d, want 412: %v", status, err)
 	}
 	if link, err := os.Readlink(target); err != nil || link != "missing" {
 		t.Fatalf("symlink changed: %q, %v", link, err)
 	}
-	if status, err := copyFiles(source, target, true, 0, 0); status != http.StatusNoContent || err != nil {
+	if status, err := h.copyFiles(source, target, true, 0, 0); status != http.StatusNoContent || err != nil {
 		t.Fatalf("got %d, want 204: %v", status, err)
 	}
 	if _, err := os.Lstat(filepath.Join(dir, "missing")); !os.IsNotExist(err) {

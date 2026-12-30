@@ -24,11 +24,12 @@ const (
 )
 
 type Webdav struct {
-	Enable                bool
-	AllowPropfindInfDepth bool
-	ContentTypeProbe      *ContentTypeProbe
-	EmitETagWeakPrefix    bool
-	Webui                 Webui
+	Enable                     bool
+	AllowPropfindInfDepth      bool
+	DisableRecursiveOperations bool
+	ContentTypeProbe           *ContentTypeProbe
+	EmitETagWeakPrefix         bool
+	Webui                      Webui
 
 	// Deprecated: use ContentTypeProbe. An explicit value takes precedence.
 	EnableContentTypeProbe *bool

@@ -61,6 +61,16 @@ Enable = true
 # For debugging only; not recommended for production use.
 #AllowPropfindInfDepth = false
 
+# Limit how much filesystem work a malicious client can trigger with one request.
+# When enabled, DELETE only removes files and empty directories. COPY cannot
+# copy directories, even with Depth: 0. MOVE can rename a directory only if
+# the destination does not exist. Neither COPY nor MOVE can replace a directory.
+# Files can still overwrite files. PROPFIND is controlled separately above.
+#
+# WARNING: These restrictions break WebDAV compliance and may cause
+# compatibility problems with some clients.
+#DisableRecursiveOperations = false
+
 [Webdav.Webui]
 Enable = true
 

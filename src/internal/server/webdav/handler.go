@@ -39,11 +39,12 @@ const (
 )
 
 type Handler struct {
-	enableWebui           bool
-	allowPropfindInfDepth bool
-	contentTypeProbe      config.ContentTypeProbe
-	emitETagWeakPrefix    bool
-	errorHandler          internalerror.ErrorHandler
+	enableWebui                bool
+	allowPropfindInfDepth      bool
+	disableRecursiveOperations bool
+	contentTypeProbe           config.ContentTypeProbe
+	emitETagWeakPrefix         bool
+	errorHandler               internalerror.ErrorHandler
 }
 
 func NewHandler(c config.Webdav, errorHandler internalerror.ErrorHandler) (h *Handler, err error) {
@@ -52,11 +53,12 @@ func NewHandler(c config.Webdav, errorHandler internalerror.ErrorHandler) (h *Ha
 		return nil, err
 	}
 	h = &Handler{
-		enableWebui:           c.Webui.Enable,
-		allowPropfindInfDepth: c.AllowPropfindInfDepth,
-		contentTypeProbe:      mode,
-		emitETagWeakPrefix:    c.EmitETagWeakPrefix,
-		errorHandler:          errorHandler,
+		enableWebui:                c.Webui.Enable,
+		allowPropfindInfDepth:      c.AllowPropfindInfDepth,
+		disableRecursiveOperations: c.DisableRecursiveOperations,
+		contentTypeProbe:           mode,
+		emitETagWeakPrefix:         c.EmitETagWeakPrefix,
+		errorHandler:               errorHandler,
 	}
 	return
 }
@@ -120,7 +122,11 @@ func (h *Handler) setAllow(rsp http.ResponseWriter, req *http.Request, user *sto
 		if fi.IsDir() {
 			allow = "OPTIONS, PROPFIND"
 			if !user.ReadOnly {
-				allow += ", DELETE, PROPPATCH, COPY, MOVE"
+				allow += ", DELETE, PROPPATCH"
+				if !h.disableRecursiveOperations {
+					allow += ", COPY"
+				}
+				allow += ", MOVE"
 			}
 			if h.enableWebui && strings.HasSuffix(req.URL.Path, "/") {
 				allow += ", GET, HEAD"
@@ -262,8 +268,9 @@ func (h *Handler) handleDelete(_ http.ResponseWriter, req *http.Request, st *sto
 	if status := h.checkConditions(req, st, fi); status != 0 {
 		return status, nil
 	}
-	if err := os.RemoveAll(path); err != nil {
-		if os.IsPermission(err) {
+	if err := h.remove(path); err != nil {
+		// os.Remove reports a non-empty directory as fs.ErrExist.
+		if os.IsPermission(err) || (h.disableRecursiveOperations && errors.Is(err, os.ErrExist)) {
 			return http.StatusForbidden, nil
 		}
 		return http.StatusInternalServerError, err
@@ -523,9 +530,9 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, req *http.Request, st *s
 
 	overwrite := req.Header.Get("Overwrite") != "F"
 	if req.Method == "COPY" {
-		return copyOpened(f, fi, dst, overwrite, depth, 0)
+		return h.copyOpened(f, fi, dst, overwrite, depth, 0)
 	}
-	return moveFiles(src, dst, overwrite, fi != nil && fi.IsDir())
+	return h.moveFiles(src, dst, overwrite, fi != nil && fi.IsDir())
 }
 
 func pathError(err error) (int, error) {
