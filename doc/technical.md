@@ -6,7 +6,9 @@
 
 ### WebDAV
 
-This server supports WebDAV Class 1 with a limited set of properties (`resourcetype`, `getcontenttype`, `getcontentlength`, `getetag`, `displayname`, and `getlastmodified`). It does not persist changes requested by `PROPPATCH` or support `LOCK` and `UNLOCK`.
+This server's WebDAV implementation aims for broad client compatibility and best-effort standards compliance in common file operations. It does not aim to implement the WebDAV specification in full.
+
+This server advertises WebDAV Class 1 and supports a limited set of properties (`resourcetype`, `getcontenttype`, `getcontentlength`, `getetag`, `displayname`, and `getlastmodified`). It ignores property changes requested by `PROPPATCH` and does not support dead properties, `LOCK`, or `UNLOCK`.
 
 This server supports the `PATCH` method for [sabre/dav partial update](https://sabre.io/dav/http-patch/), as well as Apache `mod_dav`-style partial `PUT` with a `Content-Range` header. In both partial write modes, the range header determines the write start offset. The server intentionally does not enforce a match between Content-Length and the specified range length.
 
@@ -84,7 +86,7 @@ On Linux, `systemd_socket` takes one descriptor whose `Address` is empty or the 
 
 ### WebUI
 
-The WebUI is designed for modern browsers. It requires no cookies. JavaScript is optional; without it, you can still view a directory index, but cannot perform uploads or other interactive operations.
+The WebUI is designed for modern browsers. Its HTML is also designed for browsing with text-based browsers such as w3m and Lynx. It requires no cookies. JavaScript is optional. Without it, you can still browse directories and download files, but cannot perform uploads or other interactive operations.
 
 ### Reverse Proxy
 
