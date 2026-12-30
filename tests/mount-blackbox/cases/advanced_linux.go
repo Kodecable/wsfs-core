@@ -25,6 +25,7 @@ func init() {
 		// fs/remap_range.c:vfs_clone_file_range before FUSE_IOCTL. Because
 		// fs/fuse/file.c lacks remap_file_range, the VFS returns EOPNOTSUPP and
 		// a userspace FUSE server cannot expose reflink.
+		// https://sourceforge.net/p/fuse/mailman/fuse-devel/thread/27NkIxkEKMyKyuD7OJPXRpExu4ql7TuTLUxlsI8XTPPuOhEwtiXDJOvSakmxAYai54ekNlmxZt8YvZ3ASPnIce-pK-vZobOZfVBTXhSuSKw%3D%40spawn.link/
 		// testCase{name: "reflink_clone_file", advanced: true, run: reflinkCloneFile, verifyStorage: verifyStorageReflinkCloneFile},
 		// testCase{name: "reflink_clone_range", advanced: true, run: reflinkCloneRange, verifyStorage: verifyStorageReflinkCloneRange},
 		testCase{name: "renameat2_noreplace_exchange", advanced: true, run: renameat2NoReplaceExchange, verifyStorage: verifyStorageRenameat2NoReplaceExchange},
