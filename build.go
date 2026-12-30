@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 )
@@ -36,7 +37,9 @@ func run() error {
 	platform := flag.String("o", "all", "target OS")
 	arch := flag.String("a", "all", "target architecture")
 	mode := flag.String("m", "debug", "build mode (debug, release)")
+	tags := flag.String("t", "", "comma-separated additional build tags (e.g. noclient)")
 	version := flag.String("v", "", "override version")
+
 	flag.Usage = func() {
 		out := flag.CommandLine.Output()
 		usageFile := "./build.go"
@@ -50,8 +53,9 @@ func run() error {
 
 		fmt.Fprintln(out, "Usage: "+usageFile+" [OPTIONS]")
 		fmt.Fprintln(out)
-		fmt.Fprintln(out, "Registered targets:")
+		fmt.Fprintln(out, "Default targets:")
 		fmt.Fprintln(out, "  "+strings.Join(targetStrings, ","))
+		fmt.Fprintln(out, "Manual Linux targets (-o linux -a ARCH): armsf, armv5sf, mipssf, mipslesf")
 		fmt.Fprintln(out)
 		fmt.Fprintln(out, "Options:")
 		flag.PrintDefaults()
@@ -91,13 +95,17 @@ func run() error {
 	}
 
 	var selected []target
-	for _, t := range targets {
-		if (*platform == "all" || *platform == t.os) && (*arch == "all" || *arch == t.arch) {
-			selected = append(selected, t)
+	if *platform == "all" || *arch == "all" {
+		for _, t := range targets {
+			if (*platform == "all" || *platform == t.os) && (*arch == "all" || *arch == t.arch) {
+				selected = append(selected, t)
+			}
 		}
-	}
-	if len(selected) == 0 {
-		return fmt.Errorf("unsupported target %s/%s", *platform, *arch)
+		if len(selected) == 0 {
+			return fmt.Errorf("unsupported target %s/%s", *platform, *arch)
+		}
+	} else {
+		selected = append(selected, target{os: *platform, arch: *arch})
 	}
 
 	var args, ldflags []string
@@ -110,17 +118,28 @@ func run() error {
 		ldflags = append(ldflags, "-X", "wsfs-core/version.Version=")
 	}
 
+	var buildTags []string
+	for _, tag := range strings.Split(*tags, ",") {
+		if tag = strings.TrimSpace(tag); tag != "" {
+			buildTags = append(buildTags, tag)
+		}
+	}
 	if *mode == "release" {
 		if err := prepareResources(); err != nil {
 			return err
 		}
-		args = append(args, "-trimpath", "-tags=release", "-overlay=../build/overlay.json")
+		args = append(args, "-trimpath", "-overlay=../build/overlay.json")
 		ldflags = append(ldflags, "-s", "-w")
+		buildTags = append(buildTags, "release")
 	} else {
 		ldflags = append(ldflags, "-X", "wsfs-core/version.Build="+time.Now().UTC().Format("20060102150405"))
 	}
-
+	if len(buildTags) != 0 {
+		slices.Sort(buildTags)
+		args = append(args, "-tags="+strings.Join(slices.Compact(buildTags), ","))
+	}
 	args = append(args, "-ldflags", strings.Join(ldflags, " "))
+
 	if err := os.MkdirAll("build/output", 0755); err != nil {
 		return err
 	}
@@ -140,7 +159,7 @@ func (t target) build(flags []string, release bool) error {
 	}
 
 	arch := t.arch
-	var go386, goamd64, goarm, goarm64 string
+	var go386, goamd64, goarm, goarm64, gomips, gomips64 string
 	switch arch {
 	case "386":
 		go386 = "sse2"
@@ -151,6 +170,18 @@ func (t target) build(flags []string, release bool) error {
 		goamd64 = "v3"
 	case "arm":
 		goarm = "7"
+	case "armsf":
+		arch = "arm"
+		goarm = "7,softfloat"
+	case "armv5sf":
+		arch = "arm"
+		goarm = "5,softfloat"
+	case "mipssf":
+		arch = "mips"
+		gomips = "softfloat"
+	case "mipslesf":
+		arch = "mipsle"
+		gomips = "softfloat"
 	case "arm64":
 		goarm64 = "v8.0"
 	}
@@ -165,6 +196,8 @@ func (t target) build(flags []string, release bool) error {
 		"GOAMD64=" + goamd64,
 		"GOARM=" + goarm,
 		"GOARM64=" + goarm64,
+		"GOMIPS=" + gomips,
+		"GOMIPS64=" + gomips64,
 	}
 
 	args := append([]string{"build"}, flags...)
