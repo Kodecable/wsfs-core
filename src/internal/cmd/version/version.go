@@ -6,6 +6,7 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/util"
 	"wsfs-core/version"
 
@@ -77,9 +78,10 @@ var VersionCmd = &cobra.Command{
 		}
 
 		fmt.Printf("WSFS %s %s\n", version.Version, version.Mode)
-		fmt.Printf("Build   %s\n", version.Time)
-		fmt.Printf("Target  %s/%s\n", runtime.GOOS, runtime.GOARCH)
-		fmt.Printf("Go      %s\n", goVersion)
+		fmt.Printf("Build    %s\n", version.Time)
+		fmt.Printf("Protocol %s\n", wsfsprotocol.WSSubprotocol)
+		fmt.Printf("Target   %s/%s\n", runtime.GOOS, runtime.GOARCH)
+		fmt.Printf("Go       %s\n", goVersion)
 
 		if all {
 			printDependencies(bi, ok)

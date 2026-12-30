@@ -1,7 +1,7 @@
 # WSFS Protocol Specification
 
 **Status:** draft. Not yet final.
-**Wire version:** `WSFS/draft.12`
+**Wire version:** `WSFS.draft.12`
 
 This document specifies the WebSocket Filesystem (WSFS) protocol: a path-based
 remote file access protocol carried over WebSocket, intended for lightweight
@@ -22,7 +22,7 @@ Mount clients translate WSFS calls into their native interface, and vice versa.
 
 - The connection is a WebSocket connection (RFC 6455). Only binary messages
   are used.
-- The client must request the `WSFS/draft.12` subprotocol in
+- The client must request the `WSFS.draft.12` subprotocol in
   `Sec-WebSocket-Protocol`; the server must select it. The subprotocol is the
   only version negotiation. Versions are not compatible: a peer that does not
   see its own version must refuse the connection.
@@ -738,4 +738,4 @@ features and no backward compatibility between drafts.
 
 - `FileLockInfo` no longer carries `Whence`. All record lock offsets are
   absolute. This changes both lock requests and the `CmdGetFileLock` result.
-- The subprotocol string changed from `WSFS/draft.11` to `WSFS/draft.12`.
+- The subprotocol string changed from `WSFS/draft.11` to `WSFS.draft.12`.
