@@ -1,7 +1,6 @@
 package templates
 
 import (
-	"mime"
 	"net/url"
 	"path/filepath"
 	"strings"
@@ -9,14 +8,6 @@ import (
 
 func fileDisplayName(name string) string {
 	return filepath.Base(name)
-}
-
-func fileContentType(name string) string {
-	ctype := mime.TypeByExtension(filepath.Ext(name))
-	if ctype != "" {
-		return ctype
-	}
-	return "application/octet-stream"
 }
 
 // Escape the path first, preserving separators. The template then escapes

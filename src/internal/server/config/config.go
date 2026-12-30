@@ -15,12 +15,23 @@ type Webui struct {
 	CustomResources string
 }
 
+type ContentTypeProbe string
+
+const (
+	ContentTypeProbeDisable ContentTypeProbe = "disable"
+	ContentTypeProbeSafe    ContentTypeProbe = "safe"
+	ContentTypeProbeAll     ContentTypeProbe = "all"
+)
+
 type Webdav struct {
-	Enable                 bool
-	AllowPropfindInfDepth  bool
-	EnableContentTypeProbe bool
-	EmitETagWeakPrefix     bool
-	Webui                  Webui
+	Enable                bool
+	AllowPropfindInfDepth bool
+	ContentTypeProbe      *ContentTypeProbe
+	EmitETagWeakPrefix    bool
+	Webui                 Webui
+
+	// Deprecated: use ContentTypeProbe. An explicit value takes precedence.
+	EnableContentTypeProbe *bool
 }
 
 type WSFS struct {

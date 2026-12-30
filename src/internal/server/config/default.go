@@ -12,10 +12,10 @@ var Default = Server{
 		},
 	},
 	Webdav: Webdav{
-		Enable:                 true,
-		EnableContentTypeProbe: false,
-		EmitETagWeakPrefix:     false,
-		AllowPropfindInfDepth:  false,
+		Enable:                true,
+		ContentTypeProbe:      nil,
+		EmitETagWeakPrefix:    false,
+		AllowPropfindInfDepth: false,
 		Webui: Webui{
 			Enable:       true,
 			ShowDirSize:  false,

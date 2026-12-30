@@ -90,7 +90,7 @@ func PropfindEnd() string {
 }
 
 //line propfind.qtpl:17
-func StreamPropfindItemOKResponse(qw422016 *qt422016.Writer, name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) {
+func StreamPropfindItemOKResponse(qw422016 *qt422016.Writer, name string, fi os.FileInfo, etag, contentType string, total, avail uint64) {
 //line propfind.qtpl:17
 	qw422016.N().S(`<D:response><D:href>`)
 //line propfind.qtpl:19
@@ -109,118 +109,110 @@ func StreamPropfindItemOKResponse(qw422016 *qt422016.Writer, name string, fi os.
 	if !fi.IsDir() {
 //line propfind.qtpl:23
 		qw422016.N().S(`<D:getcontenttype>`)
-//line propfind.qtpl:25
-		if enableContentTypeProbe {
-//line propfind.qtpl:26
-			qw422016.E().S(fileContentType(name))
-//line propfind.qtpl:27
-		} else {
-//line propfind.qtpl:27
-			qw422016.N().S(`application/octet-stream`)
-//line propfind.qtpl:29
-		}
-//line propfind.qtpl:29
+//line propfind.qtpl:24
+		qw422016.E().S(contentType)
+//line propfind.qtpl:24
 		qw422016.N().S(`</D:getcontenttype><D:getcontentlength>`)
-//line propfind.qtpl:31
+//line propfind.qtpl:25
 		qw422016.N().DL(fi.Size())
-//line propfind.qtpl:31
+//line propfind.qtpl:25
 		qw422016.N().S(`</D:getcontentlength><D:getetag>`)
-//line propfind.qtpl:32
+//line propfind.qtpl:26
 		qw422016.N().S(etag)
-//line propfind.qtpl:32
+//line propfind.qtpl:26
 		qw422016.N().S(`</D:getetag>`)
-//line propfind.qtpl:33
+//line propfind.qtpl:27
 	}
-//line propfind.qtpl:34
+//line propfind.qtpl:28
 	if total != 0 {
-//line propfind.qtpl:34
+//line propfind.qtpl:28
 		qw422016.N().S(`<D:quota-available-bytes>`)
-//line propfind.qtpl:35
+//line propfind.qtpl:29
 		qw422016.N().DUL(avail)
-//line propfind.qtpl:35
+//line propfind.qtpl:29
 		qw422016.N().S(`</D:quota-available-bytes><D:quota-used-bytes>`)
-//line propfind.qtpl:36
+//line propfind.qtpl:30
 		qw422016.N().DUL(total - avail)
-//line propfind.qtpl:36
+//line propfind.qtpl:30
 		qw422016.N().S(`</D:quota-used-bytes>`)
-//line propfind.qtpl:37
+//line propfind.qtpl:31
 	}
-//line propfind.qtpl:37
+//line propfind.qtpl:31
 	qw422016.N().S(`<D:displayname>`)
-//line propfind.qtpl:38
+//line propfind.qtpl:32
 	qw422016.E().S(fileDisplayName(name))
-//line propfind.qtpl:38
+//line propfind.qtpl:32
 	qw422016.N().S(`</D:displayname><D:getlastmodified>`)
-//line propfind.qtpl:39
+//line propfind.qtpl:33
 	qw422016.N().S(fi.ModTime().UTC().Format(http.TimeFormat))
-//line propfind.qtpl:39
+//line propfind.qtpl:33
 	qw422016.N().S(`</D:getlastmodified></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>`)
-//line propfind.qtpl:44
+//line propfind.qtpl:38
 }
 
-//line propfind.qtpl:44
-func WritePropfindItemOKResponse(qq422016 qtio422016.Writer, name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) {
-//line propfind.qtpl:44
+//line propfind.qtpl:38
+func WritePropfindItemOKResponse(qq422016 qtio422016.Writer, name string, fi os.FileInfo, etag, contentType string, total, avail uint64) {
+//line propfind.qtpl:38
 	qw422016 := qt422016.AcquireWriter(qq422016)
-//line propfind.qtpl:44
-	StreamPropfindItemOKResponse(qw422016, name, fi, etag, enableContentTypeProbe, total, avail)
-//line propfind.qtpl:44
+//line propfind.qtpl:38
+	StreamPropfindItemOKResponse(qw422016, name, fi, etag, contentType, total, avail)
+//line propfind.qtpl:38
 	qt422016.ReleaseWriter(qw422016)
-//line propfind.qtpl:44
+//line propfind.qtpl:38
 }
 
-//line propfind.qtpl:44
-func PropfindItemOKResponse(name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) string {
-//line propfind.qtpl:44
+//line propfind.qtpl:38
+func PropfindItemOKResponse(name string, fi os.FileInfo, etag, contentType string, total, avail uint64) string {
+//line propfind.qtpl:38
 	qb422016 := qt422016.AcquireByteBuffer()
-//line propfind.qtpl:44
-	WritePropfindItemOKResponse(qb422016, name, fi, etag, enableContentTypeProbe, total, avail)
-//line propfind.qtpl:44
+//line propfind.qtpl:38
+	WritePropfindItemOKResponse(qb422016, name, fi, etag, contentType, total, avail)
+//line propfind.qtpl:38
 	qs422016 := string(qb422016.B)
-//line propfind.qtpl:44
+//line propfind.qtpl:38
 	qt422016.ReleaseByteBuffer(qb422016)
-//line propfind.qtpl:44
+//line propfind.qtpl:38
 	return qs422016
-//line propfind.qtpl:44
+//line propfind.qtpl:38
 }
 
-//line propfind.qtpl:46
+//line propfind.qtpl:40
 func StreamPropfindItemBadResponse(qw422016 *qt422016.Writer, name string, dir bool, str string) {
-//line propfind.qtpl:46
+//line propfind.qtpl:40
 	qw422016.N().S(`<D:response><D:href>`)
-//line propfind.qtpl:48
+//line propfind.qtpl:42
 	qw422016.E().S(webdavHref(name, dir))
-//line propfind.qtpl:48
+//line propfind.qtpl:42
 	qw422016.N().S(`</D:href><D:status>`)
-//line propfind.qtpl:49
+//line propfind.qtpl:43
 	qw422016.E().S(str)
-//line propfind.qtpl:49
+//line propfind.qtpl:43
 	qw422016.N().S(`</D:status></D:response>`)
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 }
 
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 func WritePropfindItemBadResponse(qq422016 qtio422016.Writer, name string, dir bool, str string) {
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	qw422016 := qt422016.AcquireWriter(qq422016)
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	StreamPropfindItemBadResponse(qw422016, name, dir, str)
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	qt422016.ReleaseWriter(qw422016)
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 }
 
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 func PropfindItemBadResponse(name string, dir bool, str string) string {
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	qb422016 := qt422016.AcquireByteBuffer()
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	WritePropfindItemBadResponse(qb422016, name, dir, str)
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	qs422016 := string(qb422016.B)
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	qt422016.ReleaseByteBuffer(qb422016)
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 	return qs422016
-//line propfind.qtpl:51
+//line propfind.qtpl:45
 }

@@ -56,3 +56,51 @@ MaxSessions = 4294967295
 		t.Error("expected maximum uint32 for anonymous and user limits")
 	}
 }
+
+func TestReDecodeStartsFromDefaults(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "server.toml")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(`
+NoIndex = false
+ServerHeader = "first"
+[Webdav]
+Enable = false
+[[Users]]
+Name = "alice"
+`)
+	old := Default
+	if err := Decode(&old, path); err != nil {
+		t.Fatal(err)
+	}
+
+	write("")
+	reset, err := ReDecode(&old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reset.NoIndex != Default.NoIndex || reset.Webdav.Enable != Default.Webdav.Enable ||
+		reset.ServerHeader != nil || len(reset.Users) != 0 {
+		t.Errorf("removed options retained after reload: %+v", reset)
+	}
+
+	write(`
+ServerHeader = "second"
+[[Users]]
+Name = "bob"
+`)
+	updated, err := ReDecode(&old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if updated.ServerHeader == nil || *updated.ServerHeader != "second" || len(updated.Users) != 1 || updated.Users[0].Name != "bob" {
+		t.Errorf("unexpected reloaded config: %+v", updated)
+	}
+	if old.ServerHeader == nil || *old.ServerHeader != "first" || len(old.Users) != 1 || old.Users[0].Name != "alice" {
+		t.Error("reload modified the original config")
+	}
+}

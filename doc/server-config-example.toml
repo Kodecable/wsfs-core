@@ -38,9 +38,20 @@ Enable = false
 [Webdav]
 Enable = true
 
-# If disabled, WSFS-Core will set the HTTP `Content-Type` header to
-# `application/octet-stream`. In this case, most browsers will download files
-# instead of trying to display them.
+# Omit ContentTypeProbe to use "safe". An empty string is invalid.
+# "safe" allows common image, video and audio types, plain text,
+# PDF, Office Open XML and OpenDocument files. Other types, including HTML
+# and SVG, are served as application/octet-stream.
+# "disable" always serves files as application/octet-stream.
+# "all" uses Go's normal MIME detection without filtering.
+# Both "safe" and "disable" set X-Content-Type-Options: nosniff for file responses.
+# GET and HEAD use the extension first and inspect up to 512 bytes only if
+# the extension is unknown. This does not verify the file's actual format.
+# PROPFIND uses extensions only and reports application/octet-stream if unknown.
+#ContentTypeProbe = "safe"
+
+# Deprecated and scheduled for removal. When set, this overrides a valid ContentTypeProbe
+# (true selects "all", false selects "disable").
 #EnableContentTypeProbe = true
 
 # Include W/ in file ETags. WSFS provides weak validators in both modes.

@@ -39,20 +39,24 @@ const (
 )
 
 type Handler struct {
-	enableWebui            bool
-	allowPropfindInfDepth  bool
-	enableContentTypeProbe bool
-	emitETagWeakPrefix     bool
-	errorHandler           internalerror.ErrorHandler
+	enableWebui           bool
+	allowPropfindInfDepth bool
+	contentTypeProbe      config.ContentTypeProbe
+	emitETagWeakPrefix    bool
+	errorHandler          internalerror.ErrorHandler
 }
 
 func NewHandler(c config.Webdav, errorHandler internalerror.ErrorHandler) (h *Handler, err error) {
+	mode, err := resolveContentTypeProbe(c)
+	if err != nil {
+		return nil, err
+	}
 	h = &Handler{
-		enableWebui:            c.Webui.Enable,
-		allowPropfindInfDepth:  c.AllowPropfindInfDepth,
-		enableContentTypeProbe: c.EnableContentTypeProbe,
-		emitETagWeakPrefix:     c.EmitETagWeakPrefix,
-		errorHandler:           errorHandler,
+		enableWebui:           c.Webui.Enable,
+		allowPropfindInfDepth: c.AllowPropfindInfDepth,
+		contentTypeProbe:      mode,
+		emitETagWeakPrefix:    c.EmitETagWeakPrefix,
+		errorHandler:          errorHandler,
 	}
 	return
 }
@@ -232,10 +236,11 @@ func (h *Handler) handleGetHead(rsp http.ResponseWriter, req *http.Request, st *
 		}
 	}
 
-	if !h.enableContentTypeProbe {
-		rsp.Header().Set("Content-Type", "application/octet-stream")
+	// In all mode ServeContent handles both extension lookup and sniffing.
+	if h.contentTypeProbe != config.ContentTypeProbeAll {
+		rsp.Header().Set("Content-Type", h.fileContentType(path, f))
+		rsp.Header().Set("X-Content-Type-Options", "nosniff")
 	}
-	// else: Let http.ServeContent probe the Content-Type header
 
 	// ServeContent will deal HEAD normatively
 	http.ServeContent(rsp, req, path, fi.ModTime(), f)
@@ -607,7 +612,11 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 				}
 			}
 		}
-		templates.WritePropfindItemOKResponse(rsp, reqPath, info, h.etag(info), h.enableContentTypeProbe, totalBytes, availBytes)
+		var contentType string
+		if !info.IsDir() {
+			contentType = h.fileContentType(reqPath, nil)
+		}
+		templates.WritePropfindItemOKResponse(rsp, reqPath, info, h.etag(info), contentType, totalBytes, availBytes)
 		return nil
 	})
 	templates.WritePropfindEnd(rsp)

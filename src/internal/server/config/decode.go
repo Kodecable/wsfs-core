@@ -25,6 +25,6 @@ func ReDecode(old *Server) (new Server, err error) {
 		return
 	}
 
-	new = *old
+	new = Default
 	return new, Decode(&new, old.filePath)
 }

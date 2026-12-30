@@ -14,20 +14,14 @@
 </D:multistatus>
 {% endfunc %}
 
-{% func PropfindItemOKResponse(name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) %}
+{% func PropfindItemOKResponse(name string, fi os.FileInfo, etag, contentType string, total, avail uint64) %}
 <D:response>
     <D:href>{%s webdavHref(name, fi.IsDir()) %}</D:href>
     <D:propstat>
         <D:prop>
             <D:resourcetype>{% if fi.IsDir() %}<D:collection />{% endif %}</D:resourcetype>
             {% if !fi.IsDir() %}
-                <D:getcontenttype>
-                    {% if enableContentTypeProbe %}
-                        {%s fileContentType(name) %}
-                    {% else %}
-                        application/octet-stream
-                    {% endif %}
-                </D:getcontenttype>
+                <D:getcontenttype>{%s contentType %}</D:getcontenttype>
                 <D:getcontentlength>{%dl fi.Size() %}</D:getcontentlength>
                 <D:getetag>{%s= etag %}</D:getetag>
             {% endif %}

@@ -68,7 +68,7 @@ func TestPropfindHref(t *testing.T) {
 		{"/a&b/c&d", "/a&amp;b/c&amp;d"},
 	} {
 		for _, item := range []string{
-			templates.PropfindItemOKResponse(tc.name, fi, "", false, 0, 0),
+			templates.PropfindItemOKResponse(tc.name, fi, "", binaryContentType, 0, 0),
 			templates.PropfindItemBadResponse(tc.name, false, "HTTP/1.1 403 Forbidden"),
 		} {
 			if !strings.Contains(item, "<D:href>"+tc.raw+"</D:href>") {
