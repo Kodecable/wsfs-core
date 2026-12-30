@@ -3,7 +3,7 @@
 #RealIpHeader = ""
 
 # The `Server` header that WSFS-Core sends in responses.
-# Empty means `WSFS/<version>`. (default)
+# Empty means `WSFS/<version>`. (default: do not send this header)
 #ServerHeader = ""
 
 # Send `X-Robots-Tag: noindex, nofollow` on all HTTP responses. Anonymous and

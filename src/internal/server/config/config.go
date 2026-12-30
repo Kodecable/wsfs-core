@@ -56,7 +56,7 @@ type Server struct {
 	Anonymous    AnonymousUser
 	Users        []User
 	RealIpHeader string
-	ServerHeader string
+	ServerHeader *string
 	NoIndex      bool
 	FsIds        util.OptionalFsIds
 }

@@ -38,7 +38,7 @@ type Server struct {
 	proxyAuth *config.ProxyAuth
 
 	realIpHeader string
-	serverHeader string
+	serverHeader *string
 	noIndex      bool
 }
 
@@ -261,10 +261,12 @@ func (s *Server) ServeHTTP(rsp_ http.ResponseWriter, req *http.Request) {
 	}()
 
 	rewriteRemoteAddr(req, s.realIpHeader)
-	if s.serverHeader == "" {
-		rsp.Header().Set("Server", "WSFS/"+version.Version)
-	} else {
-		rsp.Header().Set("Server", s.serverHeader)
+	if s.serverHeader != nil {
+		if *s.serverHeader == "" {
+			rsp.Header().Set("Server", "WSFS/"+version.Version)
+		} else {
+			rsp.Header().Set("Server", *s.serverHeader)
+		}
 	}
 	if s.noIndex {
 		rsp.Header().Set("X-Robots-Tag", "noindex, nofollow")
