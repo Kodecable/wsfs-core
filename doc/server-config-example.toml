@@ -6,6 +6,13 @@
 # Empty means `WSFS/<version>`. (default)
 #ServerHeader = ""
 
+# Send `X-Robots-Tag: noindex, nofollow` on all HTTP responses. Anonymous and
+# unauthenticated GET/HEAD requests to `/robots.txt` receive a disallow-all
+# policy, hiding any file at that path in anonymous storage. Authenticated
+# users, requests with `?must-login`, and servers with ProxyAuth enabled retain
+# normal authentication and storage behavior. (default: true)
+#NoIndex = true
+
 [Listener]
 Network = "tcp"
 
@@ -56,7 +63,9 @@ Enable = true
 # Place `/path/to/custom/custom.js` and/or `/path/to/custom/custom.css`, then
 # uncomment this to customize WebUI. Files under `/path/to/custom/FILENAME`
 # are accessible via `/custom/FILENAME?webui-assets`. Reload the server after
-# changes.
+# changing custom.js or custom.css. With NoIndex enabled, the server checks
+# `/path/to/custom/robots.txt` on each policy request and falls back to the
+# built-in policy if the file is missing, unreadable, or not a regular file.
 #CustomResources = "/path/to/custom"
 
 [WSFS]

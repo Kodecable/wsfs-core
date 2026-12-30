@@ -6,6 +6,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"wsfs-core/internal/server/config"
 	internalerror "wsfs-core/internal/server/internalError"
@@ -20,6 +21,8 @@ import (
 )
 
 var cacheIdRunes = []rune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789")
+
+const builtinRobotsTxt = "User-agent: *\nDisallow: /\n"
 
 var _ = (internalerror.ErrorHandler)((*Server)(nil))
 
@@ -36,6 +39,7 @@ type Server struct {
 
 	realIpHeader string
 	serverHeader string
+	noIndex      bool
 }
 
 func NewServer(c config.Server, wsfsRegistry *wsfs.SessionRegistry) (s *Server, err error) {
@@ -43,6 +47,7 @@ func NewServer(c config.Server, wsfsRegistry *wsfs.SessionRegistry) (s *Server, 
 		cacheId:      util.RandomString(8, cacheIdRunes),
 		realIpHeader: c.RealIpHeader,
 		serverHeader: c.ServerHeader,
+		noIndex:      c.NoIndex,
 	}
 
 	if err = wsfs.ValidateLockWaitOptions(c.WSFS); err != nil {
@@ -168,47 +173,67 @@ func (s *Server) writeMethodNotAllow(rsp http.ResponseWriter, allow string) {
 	rsp.WriteHeader(http.StatusMethodNotAllowed)
 }
 
-// return nil for auth fail
-func (s *Server) tryAuth(rsp http.ResponseWriter, req *http.Request) (user *storage.User) {
-	if s.proxyAuth != nil {
-		return s.tryProxyAuth(rsp, req)
+func (s *Server) serveRobotsTxt(rsp http.ResponseWriter, req *http.Request) {
+	if s.webuiHandler != nil && s.webuiHandler.ServeRobotsTxt(rsp, req) {
+		return
 	}
-
-	var err error
-
-	user, err = httpBasicAuth(s.users, req)
-	switch err {
-	case nil: // pass
-	case ErrAuthHeaderNotExists, ErrAnonymous:
-		if s.anonymous != nil && !req.URL.Query().Has("must-login") {
-			user = s.anonymous
-			break
-		}
-		fallthrough
-	case ErrBadHttpAuthHeader, ErrUserNotExists, ErrHashMismatch:
-		s.writeAuthRsp(rsp)
-		user = nil
-	default:
-		user = nil
-		log.Error().Err(err).Msg("Unable to auth user")
-		s.ServeError(rsp, req, internalerror.Wrap(err))
+	rsp.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	rsp.Header().Set("Content-Length", strconv.Itoa(len(builtinRobotsTxt)))
+	rsp.WriteHeader(http.StatusOK)
+	if req.Method != http.MethodHead {
+		rsp.Write([]byte(builtinRobotsTxt))
 	}
-	return
 }
 
-// return nil for auth fail
-func (s *Server) tryProxyAuth(rsp http.ResponseWriter, req *http.Request) *storage.User {
-	user, err := proxyHeaderAuth(s.proxyAuth, req)
-	if err == nil {
-		return user
+func isBasicAuthFailure(err error) bool {
+	switch err {
+	case ErrAuthHeaderNotExists, ErrAnonymous, ErrBadHttpAuthHeader, ErrUserNotExists, ErrHashMismatch:
+		return true
+	default:
+		return false
 	}
-	log.Warn().Str("From", req.RemoteAddr).Err(err).Msg("Proxy auth failed")
-	if errors.Is(err, ErrProxyAuthMissingHeader) {
-		s.ServeErrorPage(rsp, req, http.StatusUnauthorized, "Unauthorized")
-	} else {
-		s.ServeErrorPage(rsp, req, http.StatusBadRequest, "Bad proxy auth header")
+}
+
+func (s *Server) authenticate(req *http.Request, mustLogin bool) (*storage.User, error) {
+	if s.proxyAuth != nil {
+		return proxyHeaderAuth(s.proxyAuth, req)
 	}
-	return nil
+
+	user, err := httpBasicAuth(s.users, req)
+	if (err == ErrAuthHeaderNotExists || err == ErrAnonymous) && s.anonymous != nil && !mustLogin {
+		return s.anonymous, nil
+	}
+	return user, err
+}
+
+func (s *Server) shouldServeRobotsTxt(req *http.Request, mustLogin bool, user *storage.User, authErr error) bool {
+	if !s.noIndex || s.proxyAuth != nil || mustLogin {
+		return false
+	}
+	if req.URL.Path != "/robots.txt" || (req.Method != http.MethodGet && req.Method != http.MethodHead) {
+		return false
+	}
+	return isBasicAuthFailure(authErr) || (user != nil && user == s.anonymous)
+}
+
+func (s *Server) writeAuthError(rsp http.ResponseWriter, req *http.Request, err error) {
+	if s.proxyAuth != nil {
+		log.Warn().Str("From", req.RemoteAddr).Err(err).Msg("Proxy auth failed")
+		if errors.Is(err, ErrProxyAuthMissingHeader) {
+			s.ServeErrorPage(rsp, req, http.StatusUnauthorized, "Unauthorized")
+		} else {
+			s.ServeErrorPage(rsp, req, http.StatusBadRequest, "Bad proxy auth header")
+		}
+		return
+	}
+
+	if isBasicAuthFailure(err) {
+		s.writeAuthRsp(rsp)
+		return
+	}
+
+	log.Error().Err(err).Msg("Unable to auth user")
+	s.ServeError(rsp, req, internalerror.Wrap(err))
 }
 
 func rewriteRemoteAddr(req *http.Request, realIpHeader string) {
@@ -241,6 +266,9 @@ func (s *Server) ServeHTTP(rsp_ http.ResponseWriter, req *http.Request) {
 	} else {
 		rsp.Header().Set("Server", s.serverHeader)
 	}
+	if s.noIndex {
+		rsp.Header().Set("X-Robots-Tag", "noindex, nofollow")
+	}
 
 	if !util.IsAbsPathValid(req.URL.Path) {
 		s.ServeErrorPage(rsp, req, http.StatusBadRequest, "invalid URL path")
@@ -257,8 +285,14 @@ func (s *Server) ServeHTTP(rsp_ http.ResponseWriter, req *http.Request) {
 		return
 	}
 
-	user := s.tryAuth(rsp, req)
-	if user == nil {
+	mustLogin := querys.Has("must-login")
+	user, authErr := s.authenticate(req, mustLogin)
+	if s.shouldServeRobotsTxt(req, mustLogin, user, authErr) {
+		s.serveRobotsTxt(rsp, req)
+		return
+	}
+	if authErr != nil {
+		s.writeAuthError(rsp, req, authErr)
 		return
 	}
 

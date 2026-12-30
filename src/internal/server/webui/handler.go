@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"wsfs-core/internal/server/config"
 	internalerror "wsfs-core/internal/server/internalError"
@@ -36,10 +37,10 @@ func NewHandler(c config.Webui, cacheId string) (h *Handler, err error) {
 	}
 
 	if h.customResources != "" {
-		if _, err := os.Stat(path.Join(h.customResources, "custom.css")); err == nil {
+		if _, err := os.Stat(filepath.Join(h.customResources, "custom.css")); err == nil {
 			h.customCSS = true
 		}
-		if _, err := os.Stat(path.Join(h.customResources, "custom.js")); err == nil {
+		if _, err := os.Stat(filepath.Join(h.customResources, "custom.js")); err == nil {
 			h.customJS = true
 		}
 	}
@@ -88,6 +89,28 @@ func (w *Handler) ServeAssets(rsp http.ResponseWriter, req *http.Request) {
 	}
 
 	w.ServeError(rsp, req, internalerror.ErrInternalNotFound)
+}
+
+func (w *Handler) ServeRobotsTxt(rsp http.ResponseWriter, req *http.Request) bool {
+	if w.customResources == "" {
+		return false
+	}
+	name := filepath.Join(w.customResources, "robots.txt")
+	// Skip special files such as FIFOs before opening, then check the opened file.
+	if fi, err := os.Stat(name); err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return false
+	}
+	http.ServeContent(rsp, req, fi.Name(), fi.ModTime(), f)
+	return true
 }
 
 func (w *Handler) ServeErrorPage(rsp http.ResponseWriter, _ *http.Request, status int, msg string) {

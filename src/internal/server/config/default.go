@@ -36,4 +36,5 @@ var Default = Server{
 	},
 	Users:    []User{},
 	Storages: []Storage{},
+	NoIndex:  true,
 }

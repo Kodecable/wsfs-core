@@ -57,6 +57,7 @@ type Server struct {
 	Users        []User
 	RealIpHeader string
 	ServerHeader string
+	NoIndex      bool
 	FsIds        util.OptionalFsIds
 }
 
