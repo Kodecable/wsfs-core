@@ -92,7 +92,7 @@ func unixDirectory() (string, error) {
 	if len(paths) == 0 || paths[0] == "" {
 		return "", fmt.Errorf("determine GOPATH from %q", gopath)
 	}
-	return filepath.Join(paths[0], "pkg", "mod", "golang.org", "x", "sys@v0.45.0", "unix"), nil
+	return filepath.Join(paths[0], "pkg", "mod", "golang.org", "x", "sys@v0.51.0", "unix"), nil
 }
 
 func discoverTargets(base string) ([]target, error) {

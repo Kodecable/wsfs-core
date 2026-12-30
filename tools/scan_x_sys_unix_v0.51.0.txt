@@ -1,0 +1,121 @@
+BASE: $GOPATH/pkg/mod/golang.org/x/sys@v0.51.0/unix
+## falloc
+GROUP 1: 16 targets
+  FALLOC_FL_KEEP_SIZE, FALLOC_FL_PUNCH_HOLE, FALLOC_FL_COLLAPSE_RANGE, FALLOC_FL_ZERO_RANGE, FALLOC_FL_INSERT_RANGE, FALLOC_FL_UNSHARE_RANGE
+  sample: linux, linux_386, linux_amd64, linux_arm, linux_arm64, linux_loong64, linux_mips, linux_mips64, linux_mips64le, linux_mipsle, linux_ppc, linux_ppc64, linux_ppc64le, linux_riscv64, linux_s390x, linux_sparc64
+
+## lock
+GROUP 1: 38 targets
+  F_RDLCK, F_UNLCK, F_WRLCK
+  sample: aix_ppc, aix_ppc64, darwin_amd64, darwin_arm64, dragonfly_amd64, freebsd_386, freebsd_amd64, freebsd_arm, freebsd_arm64, freebsd_riscv64, linux_386, linux_amd64, linux_arm, linux_arm64, linux_loong64, linux_mips, linux_mips64, linux_mips64le, linux_mipsle, linux_ppc, linux_ppc64, linux_ppc64le, linux_riscv64, linux_s390x, linux_sparc64, netbsd_386, netbsd_amd64, netbsd_arm, netbsd_arm64, openbsd_386, openbsd_amd64, openbsd_arm, openbsd_arm64, openbsd_mips64, openbsd_ppc64, openbsd_riscv64, solaris_amd64, zos_s390x
+
+## ofdlock
+GROUP 1: 17 targets
+  F_OFD_SETLK, F_OFD_SETLKW, F_OFD_GETLK
+  sample: linux, linux_386, linux_amd64, linux_arm, linux_arm64, linux_loong64, linux_mips, linux_mips64, linux_mips64le, linux_mipsle, linux_ppc, linux_ppc64, linux_ppc64le, linux_riscv64, linux_s390x, linux_sparc64, solaris_amd64
+
+## open
+GROUP 1: 1 targets
+  O_RDONLY, O_WRONLY, O_RDWR
+  sample: linux
+GROUP 2: 9 targets
+  O_RDONLY, O_WRONLY, O_RDWR, O_TRUNC, O_EXCL, O_CREAT, O_DIRECTORY, O_APPEND, O_NONBLOCK, O_DSYNC, O_SYNC, O_NOFOLLOW, O_CLOEXEC, O_NOCTTY, O_ASYNC
+  sample: darwin_amd64, darwin_arm64, openbsd_386, openbsd_amd64, openbsd_arm, openbsd_arm64, openbsd_mips64, openbsd_ppc64, openbsd_riscv64
+GROUP 3: 5 targets
+  O_RDONLY, O_WRONLY, O_RDWR, O_TRUNC, O_EXCL, O_CREAT, O_DIRECTORY, O_APPEND, O_NONBLOCK, O_SYNC, O_DIRECT, O_NOFOLLOW, O_CLOEXEC, O_NOCTTY, O_ASYNC
+  sample: dragonfly_amd64, freebsd_386, freebsd_amd64, freebsd_arm, freebsd_arm64
+GROUP 4: 3 targets
+  O_RDONLY, O_WRONLY, O_RDWR, O_TRUNC, O_EXCL, O_CREAT, O_DIRECTORY, O_APPEND, O_NONBLOCK, O_DSYNC, O_SYNC, O_DIRECT, O_LARGEFILE, O_NOFOLLOW, O_CLOEXEC, O_NOCTTY
+  sample: aix_ppc, aix_ppc64, solaris_amd64
+GROUP 5: 4 targets
+  O_RDONLY, O_WRONLY, O_RDWR, O_TRUNC, O_EXCL, O_CREAT, O_DIRECTORY, O_APPEND, O_NONBLOCK, O_DSYNC, O_SYNC, O_DIRECT, O_NOFOLLOW, O_CLOEXEC, O_NOCTTY, O_ASYNC
+  sample: netbsd_386, netbsd_amd64, netbsd_arm, netbsd_arm64
+GROUP 6: 1 targets
+  O_RDONLY, O_WRONLY, O_RDWR, O_TRUNC, O_EXCL, O_CREAT, O_DIRECTORY, O_APPEND, O_NONBLOCK, O_SYNC, O_DIRECT, O_LARGEFILE, O_NOFOLLOW, O_CLOEXEC, O_PATH, O_NOCTTY
+  sample: zos_s390x
+GROUP 7: 1 targets
+  O_RDONLY, O_WRONLY, O_RDWR, O_TRUNC, O_EXCL, O_CREAT, O_DIRECTORY, O_APPEND, O_NONBLOCK, O_DSYNC, O_SYNC, O_DIRECT, O_NOFOLLOW, O_CLOEXEC, O_PATH, O_NOCTTY, O_ASYNC
+  sample: freebsd_riscv64
+GROUP 8: 15 targets
+  O_RDONLY, O_WRONLY, O_RDWR, O_TRUNC, O_EXCL, O_CREAT, O_DIRECTORY, O_APPEND, O_NONBLOCK, O_DSYNC, O_SYNC, O_DIRECT, O_LARGEFILE, O_NOFOLLOW, O_NOATIME, O_CLOEXEC, O_PATH, O_TMPFILE, O_NOCTTY, O_ASYNC
+  sample: linux_386, linux_amd64, linux_arm, linux_arm64, linux_loong64, linux_mips, linux_mips64, linux_mips64le, linux_mipsle, linux_ppc, linux_ppc64, linux_ppc64le, linux_riscv64, linux_s390x, linux_sparc64
+
+## rename
+GROUP 1: 1 targets
+  RENAME_NOREPLACE
+  sample: zos_s390x
+GROUP 2: 16 targets
+  RENAME_NOREPLACE, RENAME_EXCHANGE, RENAME_WHITEOUT
+  sample: linux, linux_386, linux_amd64, linux_arm, linux_arm64, linux_loong64, linux_mips, linux_mips64, linux_mips64le, linux_mipsle, linux_ppc, linux_ppc64, linux_ppc64le, linux_riscv64, linux_s390x, linux_sparc64
+
+## seek
+GROUP 1: 8 targets
+  SEEK_SET, SEEK_CUR, SEEK_END
+  sample: openbsd_386, openbsd_amd64, openbsd_arm, openbsd_arm64, openbsd_mips64, openbsd_ppc64, openbsd_riscv64, zos_s390x
+GROUP 2: 23 targets
+  SEEK_SET, SEEK_CUR, SEEK_END, SEEK_DATA, SEEK_HOLE
+  sample: darwin_amd64, darwin_arm64, freebsd_386, freebsd_amd64, freebsd_arm, freebsd_arm64, freebsd_riscv64, linux, linux_386, linux_amd64, linux_arm, linux_arm64, linux_loong64, linux_mips, linux_mips64, linux_mips64le, linux_mipsle, linux_ppc, linux_ppc64, linux_ppc64le, linux_riscv64, linux_s390x, linux_sparc64
+
+## func CopyFileRange
+PRESENT: 16 targets
+  linux: syscall_linux.go, zsyscall_linux.go
+  linux_386: syscall_linux.go, zsyscall_linux.go
+  linux_amd64: syscall_linux.go, zsyscall_linux.go
+  linux_arm: syscall_linux.go, zsyscall_linux.go
+  linux_arm64: syscall_linux.go, zsyscall_linux.go
+  linux_loong64: syscall_linux.go, zsyscall_linux.go
+  linux_mips: syscall_linux.go, zsyscall_linux.go
+  linux_mips64: syscall_linux.go, zsyscall_linux.go
+  linux_mips64le: syscall_linux.go, zsyscall_linux.go
+  linux_mipsle: syscall_linux.go, zsyscall_linux.go
+  linux_ppc: syscall_linux.go, zsyscall_linux.go
+  linux_ppc64: syscall_linux.go, zsyscall_linux.go
+  linux_ppc64le: syscall_linux.go, zsyscall_linux.go
+  linux_riscv64: syscall_linux.go, zsyscall_linux.go
+  linux_s390x: syscall_linux.go, zsyscall_linux.go
+  linux_sparc64: syscall_linux.go, zsyscall_linux.go
+MISSING: 23 targets
+  aix_ppc, aix_ppc64, darwin_amd64, darwin_arm64, dragonfly_amd64, freebsd_386, freebsd_amd64, freebsd_arm, freebsd_arm64, freebsd_riscv64, netbsd_386, netbsd_amd64, netbsd_arm, netbsd_arm64, openbsd_386, openbsd_amd64, openbsd_arm, openbsd_arm64, openbsd_mips64, openbsd_ppc64, openbsd_riscv64, solaris_amd64, zos_s390x
+
+## func Fallocate
+PRESENT: 16 targets
+  linux: syscall_linux.go
+  linux_386: syscall_linux.go, zsyscall_linux_386.go
+  linux_amd64: syscall_linux.go, zsyscall_linux_amd64.go
+  linux_arm: syscall_linux.go, zsyscall_linux_arm.go
+  linux_arm64: syscall_linux.go, zsyscall_linux_arm64.go
+  linux_loong64: syscall_linux.go, zsyscall_linux_loong64.go
+  linux_mips: syscall_linux.go, zsyscall_linux_mips.go
+  linux_mips64: syscall_linux.go, zsyscall_linux_mips64.go
+  linux_mips64le: syscall_linux.go, zsyscall_linux_mips64le.go
+  linux_mipsle: syscall_linux.go, zsyscall_linux_mipsle.go
+  linux_ppc: syscall_linux.go, zsyscall_linux_ppc.go
+  linux_ppc64: syscall_linux.go, zsyscall_linux_ppc64.go
+  linux_ppc64le: syscall_linux.go, zsyscall_linux_ppc64le.go
+  linux_riscv64: syscall_linux.go, zsyscall_linux_riscv64.go
+  linux_s390x: syscall_linux.go, zsyscall_linux_s390x.go
+  linux_sparc64: syscall_linux.go, zsyscall_linux_sparc64.go
+MISSING: 23 targets
+  aix_ppc, aix_ppc64, darwin_amd64, darwin_arm64, dragonfly_amd64, freebsd_386, freebsd_amd64, freebsd_arm, freebsd_arm64, freebsd_riscv64, netbsd_386, netbsd_amd64, netbsd_arm, netbsd_arm64, openbsd_386, openbsd_amd64, openbsd_arm, openbsd_arm64, openbsd_mips64, openbsd_ppc64, openbsd_riscv64, solaris_amd64, zos_s390x
+
+## func Renameat2
+PRESENT: 17 targets
+  linux: syscall_linux.go, zsyscall_linux.go
+  linux_386: syscall_linux.go, zsyscall_linux.go
+  linux_amd64: syscall_linux.go, zsyscall_linux.go
+  linux_arm: syscall_linux.go, zsyscall_linux.go
+  linux_arm64: syscall_linux.go, zsyscall_linux.go
+  linux_loong64: syscall_linux.go, zsyscall_linux.go
+  linux_mips: syscall_linux.go, zsyscall_linux.go
+  linux_mips64: syscall_linux.go, zsyscall_linux.go
+  linux_mips64le: syscall_linux.go, zsyscall_linux.go
+  linux_mipsle: syscall_linux.go, zsyscall_linux.go
+  linux_ppc: syscall_linux.go, zsyscall_linux.go
+  linux_ppc64: syscall_linux.go, zsyscall_linux.go
+  linux_ppc64le: syscall_linux.go, zsyscall_linux.go
+  linux_riscv64: syscall_linux.go, zsyscall_linux.go
+  linux_s390x: syscall_linux.go, zsyscall_linux.go
+  linux_sparc64: syscall_linux.go, zsyscall_linux.go
+  zos_s390x: syscall_zos_s390x.go
+MISSING: 22 targets
+  aix_ppc, aix_ppc64, darwin_amd64, darwin_arm64, dragonfly_amd64, freebsd_386, freebsd_amd64, freebsd_arm, freebsd_arm64, freebsd_riscv64, netbsd_386, netbsd_amd64, netbsd_arm, netbsd_arm64, openbsd_386, openbsd_amd64, openbsd_arm, openbsd_arm64, openbsd_mips64, openbsd_ppc64, openbsd_riscv64, solaris_amd64
