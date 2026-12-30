@@ -107,8 +107,8 @@ func TestWritePreconditions(t *testing.T) {
 	if body := send("GET", "/a", "", 200).Body.String(); body != "original" {
 		t.Fatal(body)
 	}
-	send("PUT", "/a", "ok", 201, "If-Match", tag, "If-Unmodified-Since", stale)
-	send("PUT", "/a", "replace", 201, "Overwrite", "F")
+	send("PUT", "/a", "ok", 204, "If-Match", tag, "If-Unmodified-Since", stale)
+	send("PUT", "/a", "replace", 204, "Overwrite", "F")
 	send("DELETE", "/a", "", 204, "If-Match", "*")
 }
 

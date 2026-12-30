@@ -16,12 +16,7 @@
 
 {% func PropfindItemOKResponse(name string, fi os.FileInfo, etag string, enableContentTypeProbe bool, total, avail uint64) %}
 <D:response>
-    <D:href>{%s= escapeWebdavHref(name) %}</D:href>
-    {% comment %}
-        Quicktemplate did provided %u to escape URL. But it will escape '/' to '%2F'.
-        This way used by golang/x/webdav won't.
-        Not sure which one is right, but I guess golang/x/webdav more normatively in webdav protocal.
-    {% endcomment %}
+    <D:href>{%s webdavHref(name, fi.IsDir()) %}</D:href>
     <D:propstat>
         <D:prop>
             <D:resourcetype>{% if fi.IsDir() %}<D:collection />{% endif %}</D:resourcetype>
@@ -48,12 +43,10 @@
 </D:response>
 {% endfunc %}
 
-{% func PropfindItemBadResponse(name string, str string) %}
+{% func PropfindItemBadResponse(name string, dir bool, str string) %}
 <D:response>
-    <D:href>{%s= escapeWebdavHref(name) %}</D:href>
-    <D:propstat>
-        <D:status>{%s str %}</D:status>
-    </D:propstat>
+    <D:href>{%s webdavHref(name, dir) %}</D:href>
+    <D:status>{%s str %}</D:status>
 </D:response>
 {% endfunc %}
 

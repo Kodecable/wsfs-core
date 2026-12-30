@@ -20,7 +20,7 @@ func (h *Handler) checkDAVIf(req *http.Request, st *storage.Storage, fi fs.FileI
 			return h.etag(fi), 0
 		}
 		info, err := os.Stat(st.Path + path)
-		if err != nil && !os.IsNotExist(err) {
+		if err != nil && !os.IsNotExist(err) && !isNotDir(err) {
 			if os.IsPermission(err) {
 				return "", http.StatusForbidden
 			}

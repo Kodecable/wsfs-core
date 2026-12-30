@@ -21,6 +21,7 @@ import (
 var (
 	errNoDestinationHeader      = errors.New("webdav: no destination header")
 	errDestinationHostDifferent = errors.New("webdav: destination host different")
+	errDestinationIsRoot        = errors.New("webdav: destination is storage root")
 	errDestinationEqualsSource  = errors.New("webdav: destination equals source")
 	errInvalidDepth             = errors.New("webdav: invalid depth")
 	errInvalidDestination       = errors.New("webdav: invalid destination")
@@ -30,7 +31,9 @@ var (
 const (
 	recursionMax = 256
 
-	preconditionPropfindFiniteDepth = "propfind-finite-depth"
+	finiteDepthError = `<?xml version="1.0" encoding="utf-8" ?>
+<D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>
+`
 
 	sabredavPartialUpdateContentType = "application/x-sabredav-partialupdate"
 )
@@ -97,21 +100,17 @@ func (h *Handler) ServeHTTP(rsp http.ResponseWriter, req *http.Request, user *st
 		log.Warn().Err(err).Msg("webdav error")
 	}
 
+	if status == http.StatusMethodNotAllowed {
+		// RFC 9110 section 10.2.1 requires Allow even if the resource vanished.
+		h.setAllow(rsp, req, user)
+	}
 	if status != 0 {
 		rsp.WriteHeader(status)
-		//if status != http.StatusNoContent {
-		//	w.Write([]byte(StatusText(status)))
-		//}
 	}
 }
 
-func (h *Handler) handleOptions(rsp http.ResponseWriter, req *http.Request, user *storage.User) (status int, err error) {
-	st := user.Storage
-	path := st.Path + req.URL.Path
-
-	if status, err := h.checkPath(req, st); status != 0 {
-		return status, err
-	}
+func (h *Handler) setAllow(rsp http.ResponseWriter, req *http.Request, user *storage.User) (int, error) {
+	path := user.Storage.Path + req.URL.Path
 	var allow string
 	if fi, err := os.Stat(path); err == nil {
 		if fi.IsDir() {
@@ -119,8 +118,8 @@ func (h *Handler) handleOptions(rsp http.ResponseWriter, req *http.Request, user
 			if !user.ReadOnly {
 				allow += ", DELETE, PROPPATCH, COPY, MOVE"
 			}
-			if h.enableWebui {
-				allow += ", GET"
+			if h.enableWebui && strings.HasSuffix(req.URL.Path, "/") {
+				allow += ", GET, HEAD"
 			}
 		} else {
 			allow = "OPTIONS, GET, HEAD, PROPFIND"
@@ -130,17 +129,39 @@ func (h *Handler) handleOptions(rsp http.ResponseWriter, req *http.Request, user
 			}
 		}
 	} else if os.IsNotExist(err) {
+		// Some platforms report a missing path even for a non-directory
+		// ancestor. Only advertise creation under an existing collection.
+		if req.URL.Path != "/" {
+			if status, err := checkParent(path); status != 0 {
+				rsp.Header().Set("Allow", "")
+				if status == http.StatusConflict {
+					return http.StatusNotFound, nil
+				}
+				return status, err
+			}
+		}
 		allow = "OPTIONS"
 		if !user.ReadOnly {
-			allow += ", PUT, MKCOL"
+			if !strings.HasSuffix(req.URL.Path, "/") {
+				allow += ", PUT"
+			}
+			allow += ", MKCOL"
 		}
-	} else if os.IsPermission(err) {
-		return http.StatusForbidden, nil
 	} else {
-		return http.StatusInternalServerError, err
+		rsp.Header().Set("Allow", "")
+		return pathError(err)
 	}
-
 	rsp.Header().Set("Allow", allow)
+	return 0, nil
+}
+
+func (h *Handler) handleOptions(rsp http.ResponseWriter, req *http.Request, user *storage.User) (int, error) {
+	// RFC 9110 section 13.2.1 requires ignoring HTTP conditions on OPTIONS.
+	// It does not cover WebDAV If. We also ignore If like most implementations
+	// surveyed in readme.md (SabreDAV is the exception).
+	if status, err := h.setAllow(rsp, req, user); status != 0 {
+		return status, err
+	}
 	// http://www.webdav.org/specs/rfc4918.html#dav.compliance.classes
 	// https://sabre.io/dav/http-patch/
 	rsp.Header().Set("DAV", "1, sabredav-partialupdate")
@@ -155,7 +176,7 @@ func (h *Handler) handleGetHead(rsp http.ResponseWriter, req *http.Request, st *
 	f, err := os.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		// for show error through webui
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || isNotDir(err) {
 			h.errorHandler.ServeError(rsp, req, internalerror.ErrInternalNotFound)
 		} else if os.IsPermission(err) {
 			h.errorHandler.ServeError(rsp, req, internalerror.ErrInternalForbidden)
@@ -231,12 +252,7 @@ func (h *Handler) handleDelete(_ http.ResponseWriter, req *http.Request, st *sto
 	// "404 Not Found". We therefore have to Stat before we RemoveAll.
 	fi, err := os.Stat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return http.StatusNotFound, nil
-		} else if os.IsPermission(err) {
-			return http.StatusForbidden, nil
-		}
-		return http.StatusInternalServerError, err
+		return pathError(err)
 	}
 	if status := h.checkConditions(req, st, fi); status != 0 {
 		return status, nil
@@ -251,6 +267,14 @@ func (h *Handler) handleDelete(_ http.ResponseWriter, req *http.Request, st *sto
 }
 
 func (h *Handler) handlePut(rsp http.ResponseWriter, req *http.Request, st *storage.Storage) (int, error) {
+	if strings.HasSuffix(req.URL.Path, "/") {
+		if req.URL.Path != "/" {
+			if status, err := checkParent(st.Path + req.URL.Path); status != 0 {
+				return status, err
+			}
+		}
+		return http.StatusMethodNotAllowed, nil
+	}
 	ranges := req.Header.Values("Content-Range")
 	if len(ranges) > 1 {
 		return http.StatusBadRequest, nil
@@ -287,12 +311,14 @@ func (h *Handler) openPut(req *http.Request, st *storage.Storage, partial bool) 
 	var f *os.File
 	var err error
 	switch {
-	case !conditional && !partial:
-		f, err = openDestination(path, 0666, true)
 	case !conditional:
 		f, err = os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0666)
 		if os.IsExist(err) {
-			f, err = os.OpenFile(path, os.O_WRONLY, 0)
+			flags := os.O_WRONLY
+			if !partial {
+				flags |= os.O_TRUNC
+			}
+			f, err = os.OpenFile(path, flags, 0)
 			if err == nil {
 				return f, http.StatusNoContent, nil
 			}
@@ -306,14 +332,17 @@ func (h *Handler) openPut(req *http.Request, st *storage.Storage, partial bool) 
 				_ = f.Close()
 				return nil, status, checkErr
 			}
-			if partial {
-				return f, http.StatusNoContent, nil
+			if !partial {
+				if err = f.Truncate(0); err != nil {
+					_ = f.Close()
+					return nil, noSpaceOrTooLarge(err, http.StatusInternalServerError), err
+				}
 			}
-			if err = f.Truncate(0); err != nil {
-				_ = f.Close()
-				return nil, noSpaceOrTooLarge(err, http.StatusInternalServerError), err
-			}
+			return f, http.StatusNoContent, nil
 		} else if os.IsNotExist(err) {
+			if status, err := checkParent(path); status != 0 {
+				return nil, status, err
+			}
 			if status := h.checkConditions(req, st, nil); status != 0 {
 				return nil, status, nil
 			}
@@ -325,10 +354,15 @@ func (h *Handler) openPut(req *http.Request, st *storage.Storage, partial bool) 
 	}
 	switch {
 	case os.IsExist(err):
+		// An exclusive create can also collide with a collection, where
+		// PUT is disallowed regardless of If-None-Match.
+		if fi, statErr := os.Stat(path); statErr == nil && fi.IsDir() {
+			return nil, http.StatusMethodNotAllowed, nil
+		}
 		return nil, http.StatusPreconditionFailed, nil
 	case os.IsPermission(err):
 		return nil, http.StatusForbidden, nil
-	case os.IsNotExist(err):
+	case os.IsNotExist(err) || isNotDir(err):
 		return nil, http.StatusConflict, nil
 	default:
 		return nil, noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
@@ -372,7 +406,7 @@ func (h *Handler) handlePatch(rsp http.ResponseWriter, req *http.Request, st *st
 
 	f, err := os.OpenFile(path, os.O_WRONLY, 0666)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if os.IsNotExist(err) || isNotDir(err) {
 			return http.StatusNotFound, nil
 		} else if os.IsPermission(err) {
 			return http.StatusForbidden, nil
@@ -397,19 +431,35 @@ func (h *Handler) handlePatch(rsp http.ResponseWriter, req *http.Request, st *st
 }
 
 func (h *Handler) handleMkcol(_ http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
-	path := st.Path + req.URL.Path
+	if req.URL.Path == "/" {
+		return http.StatusMethodNotAllowed, nil
+	}
+	// MKCOL /file/ collides with /file even when it is a regular file.
+	path := st.Path + strings.TrimSuffix(req.URL.Path, "/")
 
 	if req.ContentLength > 0 {
 		return http.StatusUnsupportedMediaType, nil
 	}
-	if status, err := h.checkPath(req, st); status != 0 {
-		return status, err
+	if hasConditions(req.Header) {
+		if _, err := os.Lstat(path); err == nil {
+			return http.StatusMethodNotAllowed, nil
+		} else if isNotDir(err) {
+			return http.StatusConflict, nil
+		} else if !os.IsNotExist(err) {
+			return pathError(err)
+		}
+		if status, err := checkParent(path); status != 0 {
+			return status, err
+		}
+		if status := h.checkConditions(req, st, nil); status != 0 {
+			return status, nil
+		}
 	}
 	if err := os.Mkdir(path, 0777); err != nil {
 		if os.IsPermission(err) {
 			return http.StatusForbidden, nil
-		} else if os.IsNotExist(err) {
-			return http.StatusConflict, err
+		} else if os.IsNotExist(err) || isNotDir(err) {
+			return http.StatusConflict, nil
 		}
 		return noSpaceOrTooLarge(err, http.StatusMethodNotAllowed), nil
 	}
@@ -423,7 +473,9 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, req *http.Request, st *s
 	switch err {
 	case nil:
 		// pass
-	case errNoDestinationHeader, errInvalidDestination, errDestinationEqualsSource:
+	case errDestinationEqualsSource, errDestinationIsRoot:
+		return http.StatusForbidden, nil
+	case errNoDestinationHeader, errInvalidDestination:
 		return http.StatusBadRequest, nil
 	case errDestinationHostDifferent:
 		// Copy to another host? It may be abused. We currently do not support this.
@@ -432,43 +484,64 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, req *http.Request, st *s
 		return http.StatusInternalServerError, err
 	}
 
-	if dst == src {
-		// Section 9.8.5 says that "403 (Forbidden) - The operation is forbidden. A
-		// special case for COPY could be that the source and destination resources
-		// are the same resource."
-		return http.StatusForbidden, nil
-	}
-
-	if req.Method == "COPY" {
-		// Section 9.8.3 says that "The COPY method on a collection without a Depth
-		// header must act as if a Depth header with value "infinity" was included".
-		depth := infiniteDepth
-		if hdr := req.Header.Get("Depth"); hdr != "" {
-			depth = parseDepth(hdr)
-			if depth != 0 && depth != infiniteDepth {
-				// Section 9.8.3 says that "A client may submit a Depth header on a
-				// COPY on a collection with a value of "0" or "infinity"."
-				return http.StatusBadRequest, errInvalidDepth
-			}
-		}
-		if status, err := h.checkPath(req, st); status != 0 {
-			return status, err
-		}
-		return copyFiles(src, dst, req.Header.Get("Overwrite") != "F", depth, 0)
-	}
-
-	// Section 9.9.2 says that "The MOVE method on a collection must act as if
-	// a "Depth: infinity" header was used on it. A client must not submit a
-	// Depth header on a MOVE on a collection with any value but "infinity"."
+	depth := infiniteDepth
 	if hdr := req.Header.Get("Depth"); hdr != "" {
-		if parseDepth(hdr) != infiniteDepth {
+		depth = parseDepth(hdr)
+		if depth != infiniteDepth && !(req.Method == "COPY" && depth == 0) {
 			return http.StatusBadRequest, errInvalidDepth
 		}
 	}
-	if status, err := h.checkPath(req, st); status != 0 {
+
+	// Ordinary failures precede conditions (RFC 9110 section 13.2.1).
+	// In particular, check the source before MOVE removes an existing destination.
+	var fi os.FileInfo
+	var f *os.File
+	if req.Method == "COPY" {
+		f, err = os.Open(src)
+		if err != nil {
+			return pathError(err)
+		}
+		defer f.Close()
+		fi, err = f.Stat()
+	} else {
+		fi, err = moveSourceInfo(src)
+	}
+	if err != nil {
+		return pathError(err)
+	}
+	if status, err := checkParent(dst); status != 0 {
 		return status, err
 	}
-	return moveFiles(src, dst, req.Header.Get("Overwrite") != "F")
+	if status := h.checkConditions(req, st, fi); status != 0 {
+		return status, nil
+	}
+
+	overwrite := req.Header.Get("Overwrite") != "F"
+	if req.Method == "COPY" {
+		return copyOpened(f, fi, dst, overwrite, depth, 0)
+	}
+	return moveFiles(src, dst, overwrite, fi != nil && fi.IsDir())
+}
+
+func pathError(err error) (int, error) {
+	if os.IsNotExist(err) || isNotDir(err) {
+		return http.StatusNotFound, nil
+	}
+	if os.IsPermission(err) {
+		return http.StatusForbidden, nil
+	}
+	return http.StatusInternalServerError, err
+}
+
+func checkParent(name string) (int, error) {
+	fi, err := os.Stat(filepath.Dir(filepath.Clean(name)))
+	if os.IsNotExist(err) || isNotDir(err) || (err == nil && !fi.IsDir()) {
+		return http.StatusConflict, nil
+	}
+	if err != nil {
+		return pathError(err)
+	}
+	return 0, nil
 }
 
 func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st *storage.Storage) (status int, err error) {
@@ -480,10 +553,7 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 
 	fi, err := os.Stat(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return http.StatusNotFound, err
-		}
-		return http.StatusMethodNotAllowed, err
+		return pathError(err)
 	}
 
 	depth := infiniteDepth
@@ -499,26 +569,29 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 	}
 
 	if depth == infiniteDepth && !h.allowPropfindInfDepth {
-		preconditionErrorResponse(rsp, preconditionPropfindFiniteDepth, req.URL.Path, http.StatusForbidden)
+		rsp.Header().Set("Content-Type", "application/xml; charset=utf-8")
+		rsp.WriteHeader(http.StatusForbidden)
+		io.WriteString(rsp, finiteDepthError)
 		return
 	}
 
 	if status := h.checkConditions(req, st, fi); status != 0 {
 		return status, nil
 	}
+	rsp.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	rsp.WriteHeader(http.StatusMultiStatus)
 	templates.WritePropfindBegin(rsp)
 	walkErr := walkFS(depth, st.Path, req.URL.Path, fi, func(reqPath string, info os.FileInfo, err error) error {
-		//log.Debug().Str("obj", reqPath).Msg("walk fn")
 		if err != nil {
-			if os.IsNotExist(err) {
-				templates.WritePropfindItemBadResponse(rsp, reqPath, "HTTP/1.1 404 Not Found")
+			status := "HTTP/1.1 500 Internal Server Error"
+			if os.IsNotExist(err) || isNotDir(err) {
+				status = "HTTP/1.1 404 Not Found"
 			} else if os.IsPermission(err) {
-				templates.WritePropfindItemBadResponse(rsp, reqPath, "HTTP/1.1 403 Forbidden")
+				status = "HTTP/1.1 403 Forbidden"
 			} else {
-				templates.WritePropfindItemBadResponse(rsp, reqPath, "HTTP/1.1 500 Internal Server Error")
 				log.Warn().Err(err).Str("Path", reqPath).Msg("Walk error")
 			}
+			templates.WritePropfindItemBadResponse(rsp, reqPath, info != nil && info.IsDir(), status)
 			return nil
 		}
 		totalBytes, availBytes := uint64(0), uint64(0)
@@ -540,18 +613,4 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 	templates.WritePropfindEnd(rsp)
 
 	return 0, walkErr
-}
-
-func preconditionErrorResponse(rsp http.ResponseWriter, precondition, href string, code int) {
-	rsp.Header().Set("Content-Type", "application/xml; charset=\"utf-8\"")
-	rsp.WriteHeader(code)
-	rsp.Write([]byte(preconditionErrorBody(precondition, href)))
-}
-
-func preconditionErrorBody(precondition, href string) string {
-	return `<?xml version="1.0" encoding="utf-8" ?>
-<D:error xmlns:D="DAV:">
-	<D:` + precondition + `><D:href>` + href + `</D:href></D:` + precondition + `>
-</D:error>
-`
 }

@@ -152,12 +152,8 @@ func TestPutIfNoneMatch(t *testing.T) {
 			if got := send("GET", "/target", "", 200).Body.String(); got != "old" {
 				t.Fatalf("target changed to %q", got)
 			}
-			status := 201
-			if method == "partial PUT" {
-				status = 204
-			}
-			put("new", `"other"`, status)
-			put("end", "", status)
+			put("new", `"other"`, 204)
+			put("end", "", 204)
 			if got := send("GET", "/target", "", 200).Body.String(); got != "end" {
 				t.Fatalf("target = %q", got)
 			}

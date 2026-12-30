@@ -17,3 +17,7 @@ func isNoSpace(err error) bool {
 func isFileTooLarge(err error) bool {
 	return errors.Is(err, windows.ERROR_FILE_TOO_LARGE)
 }
+
+func isNotDir(err error) bool {
+	return errors.Is(err, windows.ERROR_DIRECTORY)
+}

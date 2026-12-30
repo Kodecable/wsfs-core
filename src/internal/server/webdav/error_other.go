@@ -9,3 +9,7 @@ func isNoSpace(_ error) bool {
 func isFileTooLarge(_ error) bool {
 	return false
 }
+
+func isNotDir(err error) bool {
+	return false
+}

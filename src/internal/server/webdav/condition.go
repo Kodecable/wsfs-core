@@ -30,20 +30,6 @@ func (h *Handler) checkFile(req *http.Request, st *storage.Storage, f *os.File) 
 	return h.checkConditions(req, st, fi), nil
 }
 
-func (h *Handler) checkPath(req *http.Request, st *storage.Storage) (int, error) {
-	if !hasConditions(req.Header) {
-		return 0, nil
-	}
-	fi, err := os.Stat(st.Path + req.URL.Path)
-	if err != nil && !os.IsNotExist(err) {
-		if os.IsPermission(err) {
-			return http.StatusForbidden, nil
-		}
-		return http.StatusInternalServerError, err
-	}
-	return h.checkConditions(req, st, fi), nil
-}
-
 // HTTP preconditions refer to the request URI, including for COPY and MOVE.
 // ServeContent handles If-Modified-Since and If-Range.
 func (h *Handler) checkConditions(req *http.Request, st *storage.Storage, fi fs.FileInfo) int {

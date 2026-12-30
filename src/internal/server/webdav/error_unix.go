@@ -14,3 +14,7 @@ func isNoSpace(err error) bool {
 func isFileTooLarge(err error) bool {
 	return errors.Is(err, syscall.EFBIG)
 }
+
+func isNotDir(err error) bool {
+	return errors.Is(err, syscall.ENOTDIR)
+}

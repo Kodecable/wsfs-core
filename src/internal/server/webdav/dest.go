@@ -3,6 +3,7 @@ package webdav
 import (
 	"net/http"
 	"net/url"
+	"strings"
 	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/util"
 )
@@ -19,6 +20,7 @@ func getPathAndDest(st *storage.Storage, req *http.Request) (path string, dest s
 	var desturl *url.URL
 	desturl, err = url.Parse(desthdr)
 	if err != nil {
+		err = errInvalidDestination
 		return
 	}
 
@@ -32,8 +34,13 @@ func getPathAndDest(st *storage.Storage, req *http.Request) (path string, dest s
 		return
 	}
 
+	// The storage root cannot be replaced by a COPY or MOVE.
+	if desturl.Path == "/" {
+		err = errDestinationIsRoot
+		return
+	}
 	dest = st.Path + desturl.Path
-	if path == dest {
+	if strings.TrimSuffix(path, "/") == strings.TrimSuffix(dest, "/") {
 		err = errDestinationEqualsSource
 		return
 	}

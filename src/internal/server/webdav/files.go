@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/rs/zerolog/log"
 )
@@ -38,33 +39,56 @@ func openDestination(name string, mode os.FileMode, overwrite bool) (*os.File, e
 	return os.OpenFile(name, flags, mode)
 }
 
+// MOVE renames a directory entry, while conditions describe its target.
+// A dangling symlink can be renamed but has no current representation.
+func moveSourceInfo(src string) (os.FileInfo, error) {
+	fi, err := os.Stat(src)
+	if os.IsNotExist(err) || isNotDir(err) {
+		if entry, linkErr := os.Lstat(src); linkErr == nil && entry.Mode()&fs.ModeSymlink != 0 {
+			return nil, nil
+		}
+	}
+	return fi, err
+}
+
 // moveFiles moves files and/or directories from src to dst.
 //
 // See section 9.9.4 for when various HTTP status codes apply.
-func moveFiles(src, dst string, overwrite bool) (status int, err error) {
+func moveFiles(src, dst string, overwrite, collection bool) (status int, err error) {
+	// A collection href ends in '/', but Rename and RemoveAll must operate
+	// on the directory entry itself, including when it is a symlink.
+	if collection && src != "/" {
+		src = strings.TrimSuffix(src, "/")
+	}
+	dstPath := strings.TrimSuffix(dst, "/")
 	created := false
-	if _, err := os.Stat(dst); err != nil {
+	if entry, err := os.Lstat(dstPath); err != nil {
 		if !os.IsNotExist(err) {
 			return http.StatusForbidden, err
 		}
+		// Only collections can be moved to a new collection URL.
+		if dstPath != dst && !collection {
+			return http.StatusForbidden, nil
+		}
 		created = true
 	} else if overwrite {
+		if dstPath != dst && !entry.IsDir() {
+			// A trailing slash must not cause an ordinary file to be replaced.
+			if target, err := os.Stat(dstPath); err != nil || !target.IsDir() {
+				return http.StatusForbidden, nil
+			}
+		}
 		// Section 9.9.3 says that "If a resource exists at the destination
 		// and the Overwrite header is "T", then prior to performing the move,
 		// the server must perform a DELETE with "Depth: infinity" on the
 		// destination resource.
-		if err := os.RemoveAll(dst); err != nil {
+		if err := os.RemoveAll(dstPath); err != nil {
 			return http.StatusForbidden, err
-		}
-
-		if src[len(src)-1] != '/' && dst[len(dst)-1] == '/' {
-			// os.OpenFile() may give you EISDIR, remove '/'
-			dst = dst[:len(dst)-1]
 		}
 	} else {
 		return http.StatusPreconditionFailed, os.ErrExist
 	}
-	if err := os.Rename(src, dst); err != nil {
+	if err := os.Rename(src, dstPath); err != nil {
 		return noSpaceOrTooLarge(err, http.StatusForbidden), nil
 	}
 	if created {
@@ -77,29 +101,26 @@ func moveFiles(src, dst string, overwrite bool) (status int, err error) {
 //
 // See section 9.8.5 for when various HTTP status codes apply.
 func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (status int, err error) {
+	f, err := os.Open(src)
+	if err != nil {
+		return pathError(err)
+	}
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return pathError(err)
+	}
+	return copyOpened(f, fi, dst, overwrite, depth, recursion)
+}
+
+func copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite bool, depth, recursion int) (int, error) {
+	// TODO: RFC 4918 section 9.8.3 warns that an infinite-depth COPY
+	// of /A/ into /A/B/ can recursively copy its own destination.
 	if recursion >= recursionMax {
 		return http.StatusInternalServerError, errRecursionTooDeep
 	}
 	recursion++
-
-	// TODO: section 9.8.3 says that "Note that an infinite-depth COPY of /A/
-	// into /A/B/ could lead to infinite recursion if not handled correctly."
-
-	srcFile, err := os.OpenFile(src, os.O_RDONLY, 0)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return http.StatusNotFound, err
-		}
-		return http.StatusInternalServerError, err
-	}
-	defer srcFile.Close()
-	srcStat, err := srcFile.Stat()
-	if err != nil {
-		if os.IsNotExist(err) {
-			return http.StatusNotFound, err
-		}
-		return http.StatusInternalServerError, err
-	}
+	src := srcFile.Name()
 	srcPerm := srcStat.Mode() & os.ModePerm
 
 	created := false
@@ -125,6 +146,9 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 
 	if srcStat.IsDir() {
 		if err := os.Mkdir(dst, srcPerm); err != nil {
+			if os.IsNotExist(err) || isNotDir(err) {
+				return http.StatusConflict, nil
+			}
 			if !overwrite && os.IsExist(err) {
 				return http.StatusPreconditionFailed, err
 			}
@@ -140,7 +164,7 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 				s := path.Join(src, name)
 				d := path.Join(dst, name)
 				cStatus, cErr := copyFiles(s, d, overwrite, depth, recursion)
-				if cErr != nil {
+				if cStatus >= 400 {
 					// TODO: MultiStatus.
 					return cStatus, cErr
 				}
@@ -153,8 +177,8 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 			if !overwrite && os.IsExist(err) {
 				return http.StatusPreconditionFailed, err
 			}
-			if os.IsNotExist(err) {
-				return http.StatusConflict, err
+			if os.IsNotExist(err) || isNotDir(err) {
+				return http.StatusConflict, nil
 			}
 			return noSpaceOrTooLarge(err, http.StatusForbidden), err
 
@@ -175,33 +199,37 @@ func copyFiles(src, dst string, overwrite bool, depth int, recursion int) (statu
 
 // walkFS traverses filesystem fs starting at name up to depth levels.
 //
-// Allowed values for depth are 0, 1 or infiniteDepth. For each visited node,
-// walkFS calls walkFn. If there is an error, walkFS calls walkFn with error.
-// For each node, walkFn will be called only once.
+// Allowed values for depth are 0, 1 or infiniteDepth. Each visited node
+// gets one callback, including any error opening or first reading a directory.
+// Later read failures are returned without repeating the callback.
 func walkFS(depth int, base, path_ string, info os.FileInfo, walkFn filepath.WalkFunc) error {
 	// This implementation is based on Walk's code in the standard path/filepath package.
-	if err := walkFn(path_, info, nil); err != nil {
-		return err
-	}
-
-	if depth == 0 {
-		return nil
+	if depth == 0 || !info.IsDir() {
+		return walkFn(path_, info, nil)
 	}
 
 	fullpath := path.Join(base, path_)
 	// Read directory names.
 	f, err := os.OpenFile(fullpath, os.O_RDONLY, 0)
 	if err != nil {
-		walkFn(path_, info, err)
-		return err
+		return walkFn(path_, info, err)
 	}
 	defer f.Close()
 
-	for {
+	// Delay the directory response until the first read. Once streamed,
+	// its href cannot be reported again (RFC 4918 section 14.24).
+	for first := true; ; first = false {
 		fileInfos, err := f.Readdir(walkFsBuffer)
 		if err != nil && !errors.Is(err, io.EOF) {
-			walkFn(path_, info, err)
+			if first {
+				return walkFn(path_, info, err)
+			}
 			return err
+		}
+		if first {
+			if err := walkFn(path_, info, nil); err != nil {
+				return err
+			}
 		}
 
 		for _, fi := range fileInfos {
@@ -214,7 +242,9 @@ func walkFS(depth int, base, path_ string, info os.FileInfo, walkFn filepath.Wal
 				}
 			}
 			if fi.IsDir() {
-				walkFS(depth-1, base, path.Join(path_, fi.Name()), passfi, walkFn)
+				if err := walkFS(depth-1, base, path.Join(path_, fi.Name()), passfi, walkFn); err != nil {
+					log.Warn().Err(err).Str("Path", path.Join(path_, fi.Name())).Msg("Incomplete directory listing")
+				}
 			} else {
 				walkFn(path.Join(path_, fi.Name()), passfi, nil)
 			}
