@@ -5,7 +5,7 @@ set -o pipefail
 
 readonly RELEASE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly REPO_ROOT="$(cd "${RELEASE_DIR}/.." && pwd)"
-readonly DEFAULT_BUILD_DIR="${REPO_ROOT}/build"
+readonly DEFAULT_BUILD_DIR="${REPO_ROOT}/build/output"
 readonly DEFAULT_WORK_DIR="${RELEASE_DIR}/work"
 readonly DEFAULT_OUTPUT_DIR="${RELEASE_DIR}/output"
 readonly DEFAULT_EXAMPLE_FILE="${REPO_ROOT}/doc/server-config-example.toml"

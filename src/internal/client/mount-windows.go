@@ -35,7 +35,7 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 	// https://github.com/winfsp/winfsp/blob/2bf9a6c16e3bba46be6ec4ade6d7c70a262d27da/src/dll/fuse/fuse.c#L628
 	opts := []string{"-o", "uid=-1,gid=-1", "-o", "dothidden"}
 
-	if version.IsDebug() {
+	if version.Debug {
 		opts = append(opts, "-d")
 	}
 

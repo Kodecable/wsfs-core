@@ -989,7 +989,7 @@ func sanitizedEndpoint(endpoint string) string {
 }
 
 func defaultWSFSBinary() string {
-	for _, candidate := range []string{"../../build/wsfs-linux-amd64", "../../build/wsfs", "wsfs"} {
+	for _, candidate := range []string{"../../build/output/wsfs-linux-amd64", "../../build/output/wsfs", "wsfs"} {
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
 			return candidate
 		}

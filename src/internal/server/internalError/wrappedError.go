@@ -12,7 +12,7 @@ type WrappedError struct {
 }
 
 func (w *WrappedError) Error() string {
-	if version.IsDebug() {
+	if version.Debug {
 		return w.origin.Error()
 	} else {
 		return "System Busy"

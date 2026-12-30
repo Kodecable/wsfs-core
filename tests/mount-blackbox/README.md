@@ -13,7 +13,7 @@ platform-specific mount code. This suite has already exposed several real busine
 ## Requirements
 
 All modes require a built `wsfs` binary. The runner looks for
-`../../build/wsfs-linux-amd64`, then `../../build/wsfs`, then `wsfs` in `PATH`.
+`../../build/output/wsfs-linux-amd64`, then `../../build/output/wsfs`, then `wsfs` in `PATH`.
 Use either `WSFS_BIN` or `--wsfs-bin` to override that selection for a different
 build artifact. They are mutually exclusive.
 
@@ -66,7 +66,7 @@ go run . --work-root /var/tmp/wsfs-blackbox
 Run against an explicitly selected binary:
 
 ```bash
-go run . --wsfs-bin ../../build/wsfs-linux-amd64
+go run . --wsfs-bin ../../build/output/wsfs-linux-amd64
 ```
 
 ### Existing Endpoint

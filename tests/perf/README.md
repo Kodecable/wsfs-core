@@ -54,7 +54,7 @@ the mount client against an existing WSFS endpoint:
 ```shell
 go run . \
   --endpoint 'wsfss://user:password@example.test/share/' \
-  --wsfs-bin ../../build/wsfs-linux-amd64 \
+  --wsfs-bin ../../build/output/wsfs-linux-amd64 \
   --size 4GiB \
   --block-size 16MiB \
   --profile all
@@ -82,7 +82,7 @@ For example, on a host where CPUs `2,4,6,8,10` are separate performance cores:
 
 ```shell
 taskset -c 2,4,6,8,10 go run . \
-  --wsfs-bin ../../build/wsfs-linux-amd64 \
+  --wsfs-bin ../../build/output/wsfs-linux-amd64 \
   --size 4GiB \
   --block-size 16MiB \
   --warmup 1 \
@@ -141,7 +141,7 @@ per-direction counter.
 First build the binary with symbols retained. From the repository root:
 
 ```shell
-./build.sh -o linux -a amd64 -m debug
+./build.go -o linux -a amd64 -m debug
 ```
 
 Then run the harness from this directory:
@@ -149,7 +149,7 @@ Then run the harness from this directory:
 ```shell
 cd tests/perf
 go run . \
-  --wsfs-bin ../../build/wsfs-linux-amd64 \
+  --wsfs-bin ../../build/output/wsfs-linux-amd64 \
   --size 16GiB \
   --block-size 16MiB \
   --warmup 1 \

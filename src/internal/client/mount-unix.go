@@ -44,7 +44,7 @@ func fuseMount(mountpoint string, session *session.Session, opt MountOption) err
 				return syscall.EIO
 			},
 			AllowOther:        false,
-			Debug:             version.IsDebug(),
+			Debug:             version.Debug,
 			DirectMount:       !opt.UseFusemount,
 			DirectMountStrict: !opt.UseFusemount,
 			EnableLocks:       true,

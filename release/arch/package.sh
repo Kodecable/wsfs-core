@@ -11,12 +11,12 @@ usage() {
     cat <<'EOF'
 Usage: release/arch/package.sh -v VERSION [OPTIONS]
 
-Build native Arch Linux packages with makepkg from build/wsfs-linux-* artifacts.
+Build native Arch Linux packages with makepkg from build/output/wsfs-linux-* artifacts.
 
 Options:
   -v VERSION    Package version, required
   -a ARCHES     Comma-separated build arches: amd64,arm,arm64 or all
-  -b DIR        Build artifact directory (default ../build)
+  -b DIR        Build artifact directory (default ../build/output)
   -w DIR        Work directory (default release/work/arch)
   -o DIR        Output directory (default release/output)
   -e FILE       Example config file (default ../doc/server-config-example.toml)

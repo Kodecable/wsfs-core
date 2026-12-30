@@ -53,7 +53,7 @@ jobs:
             (cd "${module}" && go vet ./... && go test ./... && go test -race ./...)
           done
 
-      # build.sh cross-compiles every shipped binary with CGO disabled, so the
+      # build.go cross-compiles every shipped binary with CGO disabled, so the
       # full module must stay buildable without a C toolchain. This includes the
       # 32-bit Linux targets, which only build again since go-fuse v3.
       - name: Cross build
@@ -120,8 +120,8 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          mkdir -p ../build
-          go build -o ../build/wsfs-linux-amd64 .
+          mkdir -p ../build/output
+          go build -o ../build/output/wsfs-linux-amd64 .
 
       - name: Run mount blackbox
         working-directory: tests/mount-blackbox
@@ -161,8 +161,8 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          mkdir -p ../build
-          go build -o ../build/wsfs-linux-amd64 .
+          mkdir -p ../build/output
+          go build -o ../build/output/wsfs-linux-amd64 .
 
       - name: Run advanced mount blackbox
         working-directory: tests/mount-blackbox
@@ -214,8 +214,8 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          mkdir -p ../build
-          go build -o ../build/wsfs-linux-amd64 .
+          mkdir -p ../build/output
+          go build -o ../build/output/wsfs-linux-amd64 .
 
       - name: Build pjdfstest
         run: |
@@ -288,18 +288,18 @@ jobs:
         env:
           CGO_ENABLED: "0"
         run: |
-          New-Item -ItemType Directory -Force -Path ../build | Out-Null
+          New-Item -ItemType Directory -Force -Path ../build/output | Out-Null
           $env:GOOS = "linux"
-          go build -o ../build/wsfs-linux-amd64 .
+          go build -o ../build/output/wsfs-linux-amd64 .
           $env:GOOS = "windows"
-          go build -o ../build/wsfs-windows-amd64.exe .
+          go build -o ../build/output/wsfs-windows-amd64.exe .
 
       - name: Start Linux server in WSL
         shell: wsl-bash {0}
         run: |
           set -euo pipefail
           install -d /tmp/wsfs/storage
-          install -m 0755 build/wsfs-linux-amd64 /tmp/wsfs/wsfs
+          install -m 0755 build/output/wsfs-linux-amd64 /tmp/wsfs/wsfs
           cat > /tmp/wsfs/server.toml <<'TOML'
           [Listener]
           Network = "tcp"
@@ -396,7 +396,7 @@ jobs:
           }
           Write-Host "endpoint host: $endpointHost"
 
-          go run . --wsfs-bin ../../build/wsfs-windows-amd64.exe --endpoint "wsfs://${endpointHost}:20001/" --timeout 120s
+          go run . --wsfs-bin ../../build/output/wsfs-windows-amd64.exe --endpoint "wsfs://${endpointHost}:20001/" --timeout 120s
           if ($LASTEXITCODE -ne 0) { throw "mount blackbox failed" }
 
       - name: Collect WSL server log

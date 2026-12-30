@@ -11,7 +11,7 @@ usage() {
     cat <<'EOF'
 Usage: release/debian/package.sh -v VERSION [OPTIONS]
 
-Build native Debian packages from build/wsfs-linux-* artifacts.
+Build native Debian packages from build/output/wsfs-linux-* artifacts.
 
 Options:
   -v VERSION    Package version, required
@@ -19,7 +19,7 @@ Options:
                 (default all: package every wsfs-linux-* artifact present
                 in the build directory, skipping arches without a Debian
                 architecture)
-  -b DIR        Build artifact directory (default ../build)
+  -b DIR        Build artifact directory (default ../build/output)
   -w DIR        Work directory (default release/work/debian)
   -o DIR        Output directory (default release/output)
   -e FILE       Example config file (default ../doc/server-config-example.toml)
@@ -74,8 +74,8 @@ release_prepare_dir "${work_dir}"
 
 declare -a build_arches=()
 if [[ "${arch_arg}" == "all" ]]; then
-    # Package whatever build.sh produced. Artifacts that have no Debian
-    # architecture (amd64v3) are skipped, so dropping a target from build.sh
+    # Package whatever build.go produced. Artifacts that have no Debian
+    # architecture (amd64v3) are skipped, so dropping a target from build.go
     # does not require a change here.
     for binary in "${build_dir}"/wsfs-linux-*; do
         [[ -f "${binary}" ]] || continue

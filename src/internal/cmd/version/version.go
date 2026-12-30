@@ -6,8 +6,8 @@ import (
 	"runtime"
 	"runtime/debug"
 	"strings"
+	"text/tabwriter"
 	"wsfs-core/internal/share/wsfsprotocol"
-	"wsfs-core/internal/util"
 	"wsfs-core/version"
 
 	"github.com/spf13/cobra"
@@ -28,7 +28,7 @@ func printDependencies(info *debug.BuildInfo, ok bool) {
 		return
 	}
 
-	table := util.NewTable().WithLeftPadding(2)
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for _, dep := range info.Deps {
 		if dep.Path == "wsfs-core" {
 			continue
@@ -39,13 +39,13 @@ func printDependencies(info *debug.BuildInfo, ok bool) {
 		}
 
 		if dep.Replace != nil {
-			table.AddRow(dep.Path, dep.Version, "replaced by", module.Path, module.Version)
+			fmt.Fprintf(w, "  %s\t%s\treplaced by\t%s\t%s\n",
+				dep.Path, dep.Version, module.Path, module.Version)
 		} else {
-			table.AddRow(dep.Path, dep.Version)
+			fmt.Fprintf(w, "  %s\t%s\n", dep.Path, dep.Version)
 		}
-
 	}
-	table.Print(os.Stdout)
+	w.Flush()
 }
 
 func printSettings(info *debug.BuildInfo, ok bool) {
@@ -55,15 +55,14 @@ func printSettings(info *debug.BuildInfo, ok bool) {
 		return
 	}
 
-	table := util.NewTable().WithLeftPadding(2)
+	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
 	for _, setting := range info.Settings {
-		if strings.HasPrefix(setting.Key, "vcs") ||
-			setting.Key == "GOOS" || setting.Key == "GOARCH" {
+		if setting.Key == "GOOS" || setting.Key == "GOARCH" {
 			continue
 		}
-		table.AddRow(setting.Key, setting.Value)
+		fmt.Fprintf(w, "  %s\t%s\n", setting.Key, setting.Value)
 	}
-	table.Print(os.Stdout)
+	w.Flush()
 }
 
 var VersionCmd = &cobra.Command{
@@ -77,8 +76,16 @@ var VersionCmd = &cobra.Command{
 			goVersion, _ = strings.CutPrefix(bi.GoVersion, "go")
 		}
 
-		fmt.Printf("WSFS %s %s\n", version.Version, version.Mode)
-		fmt.Printf("Build    %s\n", version.Time)
+		fmt.Printf("WSFS %s ", version.Version)
+		if version.Debug {
+			fmt.Print("debug")
+		} else {
+			fmt.Print("release")
+		}
+		fmt.Println()
+		if version.Build != "" {
+			fmt.Printf("Build    %s\n", version.Build)
+		}
 		fmt.Printf("Protocol %s\n", wsfsprotocol.WSSubprotocol)
 		fmt.Printf("Target   %s/%s\n", runtime.GOOS, runtime.GOARCH)
 		fmt.Printf("Go       %s\n", goVersion)

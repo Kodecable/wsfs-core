@@ -249,8 +249,8 @@ func defaultWorkRoot() string {
 
 func defaultWsfsBin() string {
 	for _, candidate := range []string{
-		filepath.Clean(filepath.Join("..", "..", "build", "wsfs-linux-amd64")),
-		filepath.Clean(filepath.Join("..", "..", "build", "wsfs")),
+		filepath.Clean(filepath.Join("..", "..", "build", "output", "wsfs-linux-amd64")),
+		filepath.Clean(filepath.Join("..", "..", "build", "output", "wsfs")),
 		"wsfs",
 	} {
 		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {

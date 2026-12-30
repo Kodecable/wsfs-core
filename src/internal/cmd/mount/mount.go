@@ -66,7 +66,7 @@ var MountCmd = &cobra.Command{
 			return cmdexit.New(1, err)
 		}
 		util.SetupZerolog(noLogTime, noLogColor, jsonLog, logLevel)
-		if version.IsDebug() && c.Flags().Changed("debug-pprof") {
+		if version.Debug && c.Flags().Changed("debug-pprof") {
 			pprofListener, err := debugpprof.Start(debugPprofAddress)
 			if err != nil {
 				return cmdexit.New(2, fmt.Errorf("start debug pprof: %w", err))
@@ -167,7 +167,7 @@ func resolveFsIds(c *cobra.Command) (util.FsIds, error) {
 }
 
 func init() {
-	if version.IsDebug() {
+	if version.Debug {
 		logLevel = zerolog.DebugLevel // default debug level in debug mode
 		cmdflags.AddDebugPprofFlag(MountCmd.Flags(), &debugPprofAddress)
 	}

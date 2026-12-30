@@ -151,7 +151,7 @@ var QuickServeCmd = &cobra.Command{
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(c *cobra.Command, args []string) error {
 		util.SetupZerolog(noLogTime, noLogColor, jsonLog, logLevel)
-		if version.IsDebug() && c.Flags().Changed("debug-pprof") {
+		if version.Debug && c.Flags().Changed("debug-pprof") {
 			pprofListener, err := debugpprof.Start(debugPprofAddress)
 			if err != nil {
 				return cmdexit.New(2, fmt.Errorf("start debug pprof: %w", err))
@@ -209,7 +209,7 @@ var QuickServeCmd = &cobra.Command{
 }
 
 func init() {
-	if version.IsDebug() {
+	if version.Debug {
 		logLevel = zerolog.DebugLevel // default debug level in debug mode
 		cmdflags.AddDebugPprofFlag(QuickServeCmd.Flags(), &debugPprofAddress)
 	}

@@ -1,54 +1,38 @@
 # Build Guide
 
-## Requirements
-
-- **Bash**: Required for build scripts
-- **Go Toolchain**: check `src/go.mod` for minimum required version
-- **Optional**: [minify](https://github.com/tdewolff/minify) for release builds
+Use the Go version specified in [`src/go.mod`](../src/go.mod) or newer. Release builds also require [minify](https://github.com/tdewolff/minify) on `PATH`.
 
 ## Building from Source
 
-### Quick Build
+Use `go run build.go` on any platform. In Bash or Zsh on Linux you can also use `./build.go` with the same options.
 
 ```bash
-# Build with default settings (debug mode, all platforms and architectures)
-./build.sh
-```
+# Build all supported targets in debug mode
+go run build.go
 
-### Build Options
+# Build one target
+go run build.go -o linux -a amd64
 
-```bash
+# Build release binaries for all targets with an explicit version
+go run build.go -m release -v 1.0.0
+
 # Show help
-./build.sh -h
+go run build.go -h
 
-# Clean build directory
-./build.sh -c
-
-# Build in release mode (optimized, smaller binaries)
-./build.sh -m release
-
-# Build for specific OS
-./build.sh -o linux
-./build.sh -o windows
-
-# Build for specific architecture
-./build.sh -a amd64
-./build.sh -a arm64
-
-# Build with specific version
-./build.sh -v "1.0.0"
+# Remove the entire build directory
+go run build.go -c
 ```
 
-### Supported Platforms and Architectures
-
-**Linux:**
-- 386, amd64, amd64v3, arm, arm64
-
-**Windows:**
-- 386, amd64, amd64v3, arm64
+Both `-o` and `-a` default to `all`. Only supported combinations are built.
 
 ## Output
 
-The compiled binaries will be located in the `build` directory with naming pattern:
-- `wsfs-{os}-{arch}` (e.g., `wsfs-linux-amd64`, `wsfs-windows-amd64.exe`)
+Binaries go to `build/output/`, for example `build/output/wsfs-linux-amd64` and `build/output/wsfs-windows-amd64.exe`.
 
+## Reproducible Builds
+
+Release binaries (`-m release`) are reproducible across machines and build directories when built from the same clean Git commit using the same:
+
+- Go version (inspect an existing binary with `wsfs version` or `go version -m`)
+- `minify` version
+- `-v` version value
