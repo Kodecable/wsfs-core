@@ -215,3 +215,23 @@ func TestReadlinkTargetThroughSymlinkedDirectory(t *testing.T) {
 		t.Fatalf("target = %q, want %q", target, "/E")
 	}
 }
+
+func TestWriteStreamDataAfterEnd(t *testing.T) {
+	s := &session{fastBuffers: make(chan []byte, 1)}
+	const mark = 1
+	stream := &writeStream{session: s, clientMark: mark, input: make(chan writeStreamInput, 2)}
+	s.writeStreams.Store(uint8(mark), stream)
+	s.cmdWriteStreamData(mark, wsfsprotocol.CmdWriteStreamDataStruct{IsEnd: 1}, nil)
+	s.cmdWriteStreamData(mark, wsfsprotocol.CmdWriteStreamDataStruct{}, make([]byte, 1))
+	if len(stream.input) != 1 || len(s.fastBuffers) != 1 {
+		t.Fatal("data after end must be rejected and its buffer returned")
+	}
+	if current, _ := s.loadWriteStream(mark); current != stream {
+		t.Fatal("mark released before close response")
+	}
+	var fd sfd_t
+	stream.run(fd, 0)
+	if _, ok := s.loadWriteStream(mark); ok {
+		t.Fatal("mark retained after stream exit")
+	}
+}

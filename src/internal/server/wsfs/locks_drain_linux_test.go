@@ -607,3 +607,66 @@ func TestLockWaitConfigSnapshot(t *testing.T) {
 		checkLockResults(t, s, append(want, [2]uint8{2, 0})...)
 	})
 }
+
+func TestLockWaitStartsAtReliableLimit(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := lockTestSession(t)
+		path := createLockTestFile(t)
+		holder, _ := openSessionFD(t, s, path)
+		fd, _ := openSessionFD(t, s, path)
+		lock := flockInfo(wsfsprotocol.FILELOCK_WRITELOCK)
+		s.cmdSetFileLockCommon(1, holder, lock, false)
+		release := make(chan struct{})
+		defer close(release)
+		for range 63 {
+			if !s.reliableGroup.TryGo(func() error { <-release; return nil }) {
+				t.Fatal("expected 64 reliable slots")
+			}
+		}
+		start := make(chan struct{})
+		if !s.reliableGroup.TryGo(func() error {
+			<-start
+			s.cmdSetFileLockCommon(2, fd, lock, true)
+			return nil
+		}) {
+			t.Fatal("last reliable slot unavailable")
+		}
+		if s.reliableGroup.TryGo(func() error { return nil }) {
+			t.Error("accepted a 65th concurrent reliable task")
+		}
+		close(start)
+		synctest.Wait()
+		if s.lockWaits.count.Load() != 1 || !s.reliableGroup.TryGo(func() error { return nil }) {
+			t.Fatal("retry worker blocked or occupied the last reliable slot")
+		}
+	})
+}
+
+func TestLockRetryRejectsReusedFD(t *testing.T) {
+	for _, lock := range []wsfsprotocol.FileLockInfo{
+		flockInfo(wsfsprotocol.FILELOCK_WRITELOCK),
+		ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 0, 0),
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			s := lockTestSession(t)
+			path := createLockTestFile(t)
+			holder, _ := openSessionFD(t, s, path)
+			fd, raw := openSessionFD(t, s, path)
+			held := lock
+			held.Owner = 1
+			s.cmdSetFileLockCommon(1, holder, held, false)
+			s.cmdSetFileLockCommon(2, fd, lock, true)
+			synctest.Wait()
+			// Simulate wraparound and OS descriptor reuse without relying on
+			// the kernel's choice of descriptor for the next open.
+			s.fds.Delete(fd)
+			s.fdLast.Store(fd - 1)
+			if s.newFD(sfd_t(raw)) != fd {
+				t.Fatal("failed to reuse FD")
+			}
+			time.Sleep(lockRetryMin)
+			synctest.Wait()
+			checkLockResults(t, s, [2]uint8{1, 0}, [2]uint8{2, wsfsprotocol.ErrorInvalidFD})
+		})
+	}
+}

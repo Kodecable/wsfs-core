@@ -183,6 +183,8 @@ func (r *SessionRegistry) destroySession(s *session) {
 	close(s.lockWaitDone)
 	_ = s.cmdGroup.Wait()
 	_ = s.reliableGroup.Wait()
+	// Only reliable commands can start the retry worker.
+	s.lockWaitGroup.Wait()
 	s.clearFDs()
 
 	if !timer.Stop() {

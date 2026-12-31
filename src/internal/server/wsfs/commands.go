@@ -547,7 +547,7 @@ func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPl
 }
 
 func (s *session) cmdWriteStreamOpen(clientMark uint8, req wsfsprotocol.CmdWriteStreamOpenStruct, dataBuf []byte) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		if dataBuf != nil {
 			s.releaseFastBuffer(dataBuf)
@@ -570,7 +570,7 @@ func (s *session) cmdWriteStreamOpen(clientMark uint8, req wsfsprotocol.CmdWrite
 	}
 
 	s.cmdGroup.Go(func() error {
-		stream.run(rsfd.(sfd_t), req.Offset)
+		stream.run(*rsfd, req.Offset)
 		return nil
 	})
 
@@ -582,7 +582,7 @@ func (s *session) cmdWriteStreamOpen(clientMark uint8, req wsfsprotocol.CmdWrite
 
 func (s *session) cmdWriteStreamData(clientMark uint8, req wsfsprotocol.CmdWriteStreamDataStruct, dataBuf []byte) {
 	stream, ok := s.loadWriteStream(clientMark)
-	if !ok {
+	if !ok || stream.ended {
 		if dataBuf != nil {
 			s.releaseFastBuffer(dataBuf)
 		}

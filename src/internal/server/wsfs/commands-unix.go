@@ -193,7 +193,7 @@ func (s *session) cmdClose(clientMark uint8, req wsfsprotocol.CmdCloseStruct) {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd.(*sfd_t)
 
 	// TODO: Carefully handle EINTR
 	// when close() return EINTR. Linux and AIX typically close the file
@@ -227,12 +227,12 @@ func (s *session) readAndSend(clientMark uint8, fd int, size uint64, partial boo
 }
 
 func (s *session) cmdRead(clientMark uint8, req wsfsprotocol.CmdReadStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 
 	if req.Size < maxReadPayLoad {
 		s.readAndSend(clientMark, int(sfd), req.Size, false)
@@ -287,12 +287,12 @@ func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStru
 }
 
 func (s *session) cmdSeek(clientMark uint8, req wsfsprotocol.CmdSeekStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 
 	whence, ok := wsfsunixconv.WhenceToUnix[req.Whence]
 	if !ok {
@@ -314,12 +314,12 @@ func (s *session) cmdSeek(clientMark uint8, req wsfsprotocol.CmdSeekStruct) {
 }
 
 func (s *session) cmdWrite(clientMark uint8, req wsfsprotocol.CmdWriteStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 
 	var count int
 	var err error
@@ -339,12 +339,12 @@ func (s *session) cmdWrite(clientMark uint8, req wsfsprotocol.CmdWriteStruct) {
 }
 
 func (s *session) cmdAllocate(clientMark uint8, req wsfsprotocol.CmdAllocateStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 
 	err := fallocate.Fallocate(int(sfd), req.Flag, int64(req.Offset), int64(req.Size))
 
@@ -424,13 +424,13 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 }
 
 func (s *session) cmdGetAttrByFD(clientMark uint8, req wsfsprotocol.CmdGetAttrByFDStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
 
-	fi, times, err := timeval.StatFD(int(rsfd.(sfd_t)))
+	fi, times, err := timeval.StatFD(int(*rsfd))
 	if err != nil {
 		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 		return
@@ -447,12 +447,12 @@ func (s *session) cmdGetAttrByFD(clientMark uint8, req wsfsprotocol.CmdGetAttrBy
 }
 
 func (s *session) cmdSync(clientMark uint8, req wsfsprotocol.CmdSyncStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 
 	err := syscall.Fsync(int(sfd))
 
@@ -576,12 +576,12 @@ func (s *session) readAtAndSend(clientMark uint8, fd int, off uint64, size uint6
 }
 
 func (s *session) cmdReadAt(clientMark uint8, req wsfsprotocol.CmdReadAtStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 	off := req.Offset
 
 	if req.Size < maxReadPayLoad {
@@ -606,12 +606,12 @@ func (s *session) cmdReadAt(clientMark uint8, req wsfsprotocol.CmdReadAtStruct) 
 }
 
 func (s *session) cmdWriteAt(clientMark uint8, req wsfsprotocol.CmdWriteAtStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 
 	var count int
 	var err error
@@ -658,19 +658,19 @@ func (s *session) cmdCopyFileRange(clientMark uint8, req wsfsprotocol.CmdCopyFil
 		return
 	}
 
-	rsfd1, ok := s.fds.Load(req.SrcFD)
+	rsfd1, ok := s.loadFD(req.SrcFD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd1 := rsfd1.(sfd_t)
+	sfd1 := *rsfd1
 
-	rsfd2, ok := s.fds.Load(req.DstFD)
+	rsfd2, ok := s.loadFD(req.DstFD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd2 := rsfd2.(sfd_t)
+	sfd2 := *rsfd2
 
 	off1i := int64(req.SrcOffset)
 	off2i := int64(req.DstOffset)
@@ -690,19 +690,19 @@ func (s *session) cmdCopyFileRange(clientMark uint8, req wsfsprotocol.CmdCopyFil
 }
 
 func (s *session) cmdCloneFileRange(clientMark uint8, req wsfsprotocol.CmdCloneFileRangeStruct) {
-	rsfd1, ok := s.fds.Load(req.SrcFD)
+	rsfd1, ok := s.loadFD(req.SrcFD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd1 := rsfd1.(sfd_t)
+	sfd1 := *rsfd1
 
-	rsfd2, ok := s.fds.Load(req.DstFD)
+	rsfd2, ok := s.loadFD(req.DstFD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd2 := rsfd2.(sfd_t)
+	sfd2 := *rsfd2
 
 	err := reflink.CloneFileRange(int(sfd1), int(sfd2), req.SrcOffset, req.DstOffset, req.Size)
 	if err != nil {
@@ -744,12 +744,12 @@ func (s *session) cmdRename(clientMark uint8, req wsfsprotocol.CmdRenameStruct) 
 }
 
 func (s *session) cmdSetAttrByFD(clientMark uint8, req wsfsprotocol.CmdSetAttrByFDStruct) {
-	rsfd, ok := s.fds.Load(req.FD)
+	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := rsfd.(sfd_t)
+	sfd := *rsfd
 
 	if req.Flag&wsfsprotocol.SETATTR_SIZE != 0 {
 		err := syscall.Ftruncate(int(sfd), int64(req.FI.Size))

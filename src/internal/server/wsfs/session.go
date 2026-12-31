@@ -50,7 +50,7 @@ type session struct {
 	connErr       error
 	connErrLock   sync.Mutex
 
-	fds          sync.Map
+	fds          sync.Map // uint32 -> *sfd_t, unique per open
 	fdLast       atomic.Uint32
 	writeStreams sync.Map
 
@@ -65,6 +65,7 @@ type session struct {
 	lockWaitOpts  lockWaitOptions
 	lockWaits     lockWaitQueue
 	lockWaitDone  chan struct{}
+	lockWaitGroup sync.WaitGroup
 
 	cmdGroup      errgroup.Group
 	reliableGroup errgroup.Group
@@ -84,6 +85,7 @@ func newSession(registry *SessionRegistry, id string, username string, storage *
 		lockWaitDone: make(chan struct{}),
 	}
 	s.cmdGroup.SetLimit(64)
+	s.reliableGroup.SetLimit(64)
 	for range cap(s.fastBuffers) {
 		s.fastBuffers <- make([]byte, wsfsprotocol.MaxCommandLength)
 	}
@@ -102,11 +104,19 @@ func (s *session) newFD(sfd sfd_t) uint32 {
 	var fd uint32
 	for {
 		fd = s.fdLast.Add(1)
-		if _, loaded := s.fds.LoadOrStore(fd, sfd); !loaded {
+		if _, loaded := s.fds.LoadOrStore(fd, &sfd); !loaded {
 			break
 		}
 	}
 	return fd
+}
+
+func (s *session) loadFD(fd uint32) (*sfd_t, bool) {
+	raw, ok := s.fds.Load(fd)
+	if !ok {
+		return nil, false
+	}
+	return raw.(*sfd_t), true
 }
 
 func (s *session) takeConn(conn *websocket.Conn, remoteAddr string) {
@@ -161,7 +171,7 @@ func (s *session) clearWriteStreams() {
 func (s *session) clearFDs() {
 	s.fds.Range(func(key, value any) bool {
 		s.fds.Delete(key)
-		closeSFD(value.(sfd_t))
+		closeSFD(*value.(*sfd_t))
 		return true
 	})
 	s.clearLockHandles()
@@ -178,9 +188,11 @@ type writeStream struct {
 	clientMark uint8
 	input      chan writeStreamInput
 	closeOnce  sync.Once
+	ended      bool // accessed only by the read loop
 }
 
 func (ws *writeStream) enqueue(msg writeStreamInput) {
+	ws.ended = msg.isEnd
 	ws.input <- msg
 }
 

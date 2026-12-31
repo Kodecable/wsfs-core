@@ -14,6 +14,7 @@ import (
 type lockWaiter struct {
 	mark         uint8
 	fd           uint32
+	origSFD      *sfd_t
 	lock         wsfsprotocol.FileLockInfo
 	fastDuration time.Duration
 
@@ -35,7 +36,8 @@ func (s *session) queueLockWait(w lockWaiter) bool {
 	q := &s.lockWaits
 	q.once.Do(func() {
 		q.incoming = make(chan lockWaiter, s.lockWaitOpts.limit)
-		s.reliableGroup.Go(s.runLockWaits)
+		// The caller may already hold the last reliable command slot.
+		s.lockWaitGroup.Go(s.runLockWaits)
 	})
 	for {
 		n := q.count.Load()
@@ -51,7 +53,7 @@ func (s *session) queueLockWait(w lockWaiter) bool {
 	return true
 }
 
-func (s *session) runLockWaits() error {
+func (s *session) runLockWaits() {
 	q := &s.lockWaits
 	pending := make([]lockWaiter, 0, s.lockWaitOpts.limit)
 	var timer *time.Timer
@@ -68,7 +70,7 @@ func (s *session) runLockWaits() error {
 		var delay time.Duration
 		select {
 		case <-s.lockWaitDone:
-			return nil
+			return
 		case w := <-q.incoming:
 			pending = append(pending, w)
 			// Do not postpone an already armed first retry during a burst.
@@ -85,7 +87,7 @@ func (s *session) runLockWaits() error {
 			for _, w := range pending {
 				select {
 				case <-s.lockWaitDone:
-					return nil
+					return
 				default:
 				}
 				if w.fastDuration < s.lockWaitOpts.slowThreshold {
