@@ -50,6 +50,31 @@ func TestWriteServerConfigWithoutXAttr(t *testing.T) {
 	}
 }
 
+func TestNewRunnerBinaries(t *testing.T) {
+	for _, tt := range []struct {
+		name           string
+		cfg            Config
+		server, client string
+	}{
+		{"shared", Config{WsfsBin: "both"}, "both", "both"},
+		{"server override", Config{WsfsBin: "both", ServerBin: "server"}, "server", "both"},
+		{"client override", Config{WsfsBin: "both", ClientBin: "client"}, "both", "client"},
+		{"split", Config{ServerBin: "server", ClientBin: "client"}, "server", "client"},
+		{"endpoint", Config{Endpoint: "wsfs://example.test/", ClientBin: "client"}, "", "client"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.cfg.WorkRoot = t.TempDir()
+			runner, err := NewRunner(tt.cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cfg := runner.cfg; cfg.ServerBin != tt.server || cfg.ClientBin != tt.client {
+				t.Fatalf("server/client = %q/%q, want %q/%q", cfg.ServerBin, cfg.ClientBin, tt.server, tt.client)
+			}
+		})
+	}
+}
+
 func TestNewRunnerEndpointRootValidation(t *testing.T) {
 	workRoot := t.TempDir()
 	for _, root := range []string{".", "..", "../outside", "/absolute"} {

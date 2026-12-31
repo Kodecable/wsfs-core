@@ -30,7 +30,9 @@ func run() int {
 	}
 
 	var (
-		wsfsBin      = flag.String("wsfs-bin", defaultWsfsBin(), "Path to wsfs executable")
+		wsfsBin      = flag.String("wsfs-bin", defaultWsfsBin(), "Path to wsfs executable for both server and client")
+		serverBin    = flag.String("server-bin", "", "Override the wsfs executable for serve")
+		clientBin    = flag.String("client-bin", "", "Override the wsfs executable for mount")
 		workRoot     = flag.String("work-root", defaultWorkRoot(), "Directory for per-case work artifacts")
 		endpoint     = flag.String("endpoint", "", "Existing WSFS endpoint; when set, only start the mount client")
 		endpointRoot = flag.String("endpoint-work-root", "", "Relative remote work root under --endpoint")
@@ -71,8 +73,15 @@ func run() int {
 		return 0
 	}
 
+	cfg := harness.Config{
+		WsfsBin:   wsfsPath,
+		ServerBin: *serverBin,
+		ClientBin: *clientBin,
+		WorkRoot:  *workRoot,
+		KeepWork:  *keepWork,
+	}
 	if len(workloadNames) > 0 {
-		return runWorkloads(wsfsPath, *workRoot, *keepWork, workloadNames, harness.WorkloadOptions{
+		return runWorkloads(cfg, workloadNames, harness.WorkloadOptions{
 			SQLiteDuration:        *workloadSQLiteDuration,
 			LuaSrcDir:             *workloadLuaSrc,
 			PjdfstestDir:          *workloadPjdfstestDir,
@@ -86,15 +95,11 @@ func run() int {
 		return 2
 	}
 
-	runner, err := harness.NewRunner(harness.Config{
-		WsfsBin:      wsfsPath,
-		WorkRoot:     *workRoot,
-		Endpoint:     *endpoint,
-		EndpointRoot: *endpointRoot,
-		Advanced:     *advanced,
-		SudoPath:     *sudoPath,
-		KeepWork:     *keepWork,
-	})
+	cfg.Endpoint = *endpoint
+	cfg.EndpointRoot = *endpointRoot
+	cfg.Advanced = *advanced
+	cfg.SudoPath = *sudoPath
+	runner, err := harness.NewRunner(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2
@@ -165,7 +170,7 @@ func run() int {
 	return 0
 }
 
-func runWorkloads(wsfsPath, workRoot string, keepWork bool, names []string, opt harness.WorkloadOptions) int {
+func runWorkloads(cfg harness.Config, names []string, opt harness.WorkloadOptions) int {
 	selected := make([]harness.Workload, 0, len(names))
 	for _, name := range names {
 		w, ok := workloads.Lookup(name)
@@ -176,11 +181,7 @@ func runWorkloads(wsfsPath, workRoot string, keepWork bool, names []string, opt 
 		selected = append(selected, w)
 	}
 
-	runner, err := harness.NewRunner(harness.Config{
-		WsfsBin:  wsfsPath,
-		WorkRoot: workRoot,
-		KeepWork: keepWork,
-	})
+	runner, err := harness.NewRunner(cfg)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		return 2

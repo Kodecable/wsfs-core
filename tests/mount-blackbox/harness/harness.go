@@ -20,7 +20,9 @@ import (
 const testXAttrPrefix = "user.wsfs_test."
 
 type Config struct {
-	WsfsBin      string
+	WsfsBin      string // Default for both roles.
+	ServerBin    string
+	ClientBin    string
 	WorkRoot     string
 	Endpoint     string
 	EndpointRoot string
@@ -97,8 +99,17 @@ type Runner struct {
 }
 
 func NewRunner(cfg Config) (*Runner, error) {
-	if cfg.WsfsBin == "" {
-		return nil, errors.New("wsfs binary path is required")
+	if cfg.ServerBin == "" {
+		cfg.ServerBin = cfg.WsfsBin
+	}
+	if cfg.ClientBin == "" {
+		cfg.ClientBin = cfg.WsfsBin
+	}
+	if cfg.ClientBin == "" {
+		return nil, errors.New("wsfs client binary path is required")
+	}
+	if cfg.Endpoint == "" && cfg.ServerBin == "" {
+		return nil, errors.New("wsfs server binary path is required")
 	}
 	if cfg.WorkRoot == "" {
 		return nil, errors.New("work root is required")
@@ -522,7 +533,7 @@ func (r *Runner) startServer(env *Env, port int) (*Process, error) {
 	}
 
 	cmd := exec.Command(
-		r.cfg.WsfsBin,
+		r.cfg.ServerBin,
 		"serve",
 		"--config", env.ServerConfig,
 		"--level", "debug",
@@ -572,7 +583,7 @@ func (r *Runner) startMount(env *Env, opt MountOptions) (*Process, error) {
 		args = append(args, "--xattr-prefix", testXAttrPrefix)
 	}
 	args = append(args, "--level", "debug", "--no-log-color", env.Endpoint, env.MountArg)
-	cmd := exec.Command(r.cfg.WsfsBin, args...)
+	cmd := exec.Command(r.cfg.ClientBin, args...)
 	prepareMountCommand(cmd)
 	return StartProcess("mount", env.MountLog, cmd)
 }

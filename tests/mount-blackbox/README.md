@@ -15,7 +15,12 @@ platform-specific mount code. This suite has already exposed several real busine
 All modes require a built `wsfs` binary. The runner looks for
 `../../build/output/wsfs-linux-amd64`, then `../../build/output/wsfs`, then `wsfs` in `PATH`.
 Use either `WSFS_BIN` or `--wsfs-bin` to override that selection for a different
-build artifact. They are mutually exclusive.
+build artifact. They are mutually exclusive and each sets the default for both
+the server and the client.
+
+Use `--server-bin` for `wsfs serve` and `--client-bin` for `wsfs mount`. Each
+overrides the default for its role regardless of flag order. This applies to
+cases and workloads. Cases using `--endpoint` only use the client binary.
 
 Linux requires FUSE access for the current user. Windows requires WinFsp and
 permission to create a drive-letter mount.
@@ -68,6 +73,15 @@ Run against an explicitly selected binary:
 ```bash
 go run . --wsfs-bin ../../build/output/wsfs-linux-amd64
 ```
+
+Test a new client against an older server:
+
+```bash
+go run . --server-bin /build/old/wsfs --client-bin /build/new/wsfs create_write_read_small
+```
+
+To use the default build for one side, omit its flag. For example,
+`go run . --server-bin /build/old/wsfs` uses the default client.
 
 ### Existing Endpoint
 
