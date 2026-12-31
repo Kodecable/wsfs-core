@@ -76,13 +76,7 @@ var VersionCmd = &cobra.Command{
 			goVersion, _ = strings.CutPrefix(bi.GoVersion, "go")
 		}
 
-		fmt.Printf("WSFS %s ", version.Version)
-		if version.Debug {
-			fmt.Print("debug")
-		} else {
-			fmt.Print("release")
-		}
-		fmt.Println()
+		fmt.Printf("wsfs-core %s %s\n", version.Version, version.Mode)
 		if version.Build != "" {
 			fmt.Printf("Build    %s\n", version.Build)
 		}

@@ -2,4 +2,7 @@
 
 package version
 
-const Debug = true
+const (
+	Debug = true
+	Mode  = "debug"
+)

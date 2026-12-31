@@ -2,4 +2,7 @@
 
 package version
 
-const Debug = false
+const (
+	Debug = false
+	Mode  = "release"
+)
