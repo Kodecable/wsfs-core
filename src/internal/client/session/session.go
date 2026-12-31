@@ -385,6 +385,14 @@ func putDirectReadSlot(slot *directReadSlot) {
 }
 
 func (s *Session) finishDirectRead(clientMark uint8, slot *directReadSlot, code uint8, err error) {
+	// Preserve read errors even after earlier frames filled part of dest.
+	// Without FOPEN_DIRECT_IO, Linux FUSE can interpret a successful short
+	// read as EOF and shrink the cached file size. This receive path serves
+	// both cached and direct FUSE reads.
+	// https://github.com/torvalds/linux/blob/2687c848e578/fs/fuse/file.c#L1012-L1016
+	if code != wsfsprotocol.ErrorOK || err != nil {
+		slot.n = 0
+	}
 	slot.code = code
 	slot.err = err
 	s.directReadSlots[clientMark].Store(nil)

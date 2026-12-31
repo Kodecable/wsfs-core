@@ -418,6 +418,12 @@ Response: empty
 Request: `u32 fd`, `u64 size`
 Response: `bytes data`
 
+For both `CmdRead` and `CmdReadAt`, the server must make a best effort to
+read `size` bytes. A successful response may contain fewer bytes only at
+EOF. If a read fails, the server must return an error even if it has
+already sent partial responses. The client must discard those partial
+responses on error.
+
 ### CmdReadDir (4)
 
 Request: `Path path`

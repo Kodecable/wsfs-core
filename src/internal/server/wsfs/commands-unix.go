@@ -4,6 +4,7 @@ package wsfs
 
 import (
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -208,58 +209,49 @@ func (s *session) cmdClose(clientMark uint8, req wsfsprotocol.CmdCloseStruct) {
 	}
 }
 
-func (h *fileHandle) readLimit() uint64 {
-	if h.direct {
-		return maxReadPayLoad / directIOAlignment * directIOAlignment
-	}
-	return maxReadPayLoad
-}
-
-func (s *session) readAndSend(clientMark uint8, fd int, size uint64, partial bool) (uint64, bool) {
-	buf := bufPool.Get().(*util.Buffer)
-	defer putBuf(buf)
-	buf.Write([]byte{clientMark, wsfsprotocol.ErrorOK})
-	readed, err := syscall.Read(fd, buf.Bytes[buf.Written():][:int(size)])
-	buf.Grow(readed)
-
-	if err != nil {
-		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
-		return 0, false
-	}
-	if partial && uint64(readed) == size {
-		buf.Bytes[1] = wsfsprotocol.ErrorPartialResponse
-	}
-	s.write(buf.Done())
-	return uint64(readed), true
-}
-
-func (s *session) cmdRead(clientMark uint8, req wsfsprotocol.CmdReadStruct) {
-	rsfd, ok := s.loadFD(req.FD)
-	if !ok {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
-		return
-	}
-	sfd := rsfd.fd
-	limit := rsfd.readLimit()
-
-	if req.Size < limit {
-		s.readAndSend(clientMark, int(sfd), req.Size, false)
-	} else {
-		for range req.Size / limit {
-			readed, ok := s.readAndSend(clientMark, int(sfd), limit, true)
-			if !ok {
-				return
-			}
-			if readed < limit {
-				return
-			}
-		}
-		if req.Size%limit == 0 {
-			s.writeRspOK(clientMark)
+func (h *fileHandle) read(p []byte, off uint64, positioned bool) (int, error) {
+	fd := int(h.fd)
+	var n int
+	err := ignoringEINTR(func() error {
+		var err error
+		if positioned {
+			n, err = syscall.Pread(fd, p, int64(off))
 		} else {
-			s.readAndSend(clientMark, int(sfd), req.Size%limit, false)
+			n, err = syscall.Read(fd, p)
+		}
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	if n == 0 {
+		return 0, io.EOF
+	}
+	if h.direct && n < len(p) {
+		// A final short read may leave the buffer, offset and remaining
+		// length unaligned. Check EOF before issuing another O_DIRECT read.
+		var st syscall.Stat_t
+		if err := ignoringEINTR(func() error { return syscall.Fstat(fd, &st) }); err != nil {
+			return 0, err
+		}
+		if st.Mode&syscall.S_IFMT == syscall.S_IFREG {
+			end := int64(off) + int64(n)
+			if !positioned {
+				err := ignoringEINTR(func() error {
+					var err error
+					end, err = syscall.Seek(fd, 0, io.SeekCurrent)
+					return err
+				})
+				if err != nil {
+					return 0, err
+				}
+			}
+			if end >= st.Size {
+				return n, io.EOF
+			}
 		}
 	}
+	return n, nil
 }
 
 func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStruct) {
@@ -561,55 +553,6 @@ func (s *session) cmdFsStat(clientMark uint8, req wsfsprotocol.CmdFsStatStruct) 
 		if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
 			err = wsfsprotocol.RspFsStat{Total: total, Free: free, Available: avail}.WriteAsWSMsg(s.writer, &s.writeBuf)
 			s.writeDone(err)
-		}
-	}
-}
-
-func (s *session) readAtAndSend(clientMark uint8, fd int, off uint64, size uint64, partial bool) (uint64, bool) {
-	buf := bufPool.Get().(*util.Buffer)
-	defer putBuf(buf)
-	buf.Write([]byte{clientMark, wsfsprotocol.ErrorOK})
-	readed, err := syscall.Pread(fd, buf.Bytes[buf.Written():][:int(size)], int64(off))
-	buf.Grow(readed)
-
-	if err != nil {
-		s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
-		return 0, false
-	}
-	if partial && uint64(readed) == size {
-		buf.Bytes[1] = wsfsprotocol.ErrorPartialResponse
-	}
-	s.write(buf.Done())
-	return uint64(readed), true
-}
-
-func (s *session) cmdReadAt(clientMark uint8, req wsfsprotocol.CmdReadAtStruct) {
-	rsfd, ok := s.loadFD(req.FD)
-	if !ok {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
-		return
-	}
-	sfd := rsfd.fd
-	limit := rsfd.readLimit()
-	off := req.Offset
-
-	if req.Size < limit {
-		s.readAtAndSend(clientMark, int(sfd), off, req.Size, false)
-	} else {
-		for range req.Size / limit {
-			readed, ok := s.readAtAndSend(clientMark, int(sfd), off, limit, true)
-			if !ok {
-				return
-			}
-			if readed < limit {
-				return
-			}
-			off += readed
-		}
-		if req.Size%limit == 0 {
-			s.writeRspOK(clientMark)
-		} else {
-			s.readAtAndSend(clientMark, int(sfd), off, req.Size%limit, false)
 		}
 	}
 }

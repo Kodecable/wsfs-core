@@ -4,7 +4,6 @@ package wsfs
 
 import (
 	"errors"
-	"io"
 	"io/fs"
 	"os"
 	"strings"
@@ -91,50 +90,12 @@ func (s *session) cmdClose(clientMark uint8, req wsfsprotocol.CmdCloseStruct) {
 	s.writeRspOK(clientMark)
 }
 
-func (s *session) readAndSend(clientMark uint8, fd *os.File, size uint64, partial bool) (uint64, bool) {
-	buf := bufPool.Get().(*util.Buffer)
-	defer putBuf(buf)
-	buf.Write([]byte{clientMark, wsfsprotocol.ErrorOK})
-	readed, err := fd.Read(buf.Bytes[buf.Written():][:int(size)])
-	buf.Grow(readed)
-
-	if err != nil && err != io.EOF {
-		s.writeRspError(clientMark, osErrCode(err), "syscall error")
-		return 0, false
+func (h *fileHandle) read(p []byte, off uint64, positioned bool) (int, error) {
+	f := (*os.File)(h.fd)
+	if positioned {
+		return f.ReadAt(p, int64(off))
 	}
-	if partial && uint64(readed) == size {
-		buf.Bytes[1] = wsfsprotocol.ErrorPartialResponse
-	}
-	s.write(buf.Done())
-	return uint64(readed), true
-}
-
-func (s *session) cmdRead(clientMark uint8, req wsfsprotocol.CmdReadStruct) {
-	rsfd, ok := s.loadFD(req.FD)
-	if !ok {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
-		return
-	}
-	sfd := (*os.File)(rsfd.fd)
-
-	if req.Size < maxReadPayLoad {
-		s.readAndSend(clientMark, sfd, req.Size, false)
-		return
-	}
-	for range req.Size / maxReadPayLoad {
-		readed, ok := s.readAndSend(clientMark, sfd, maxReadPayLoad, true)
-		if !ok {
-			return
-		}
-		if readed < maxReadPayLoad {
-			return
-		}
-	}
-	if req.Size%maxReadPayLoad == 0 {
-		s.writeRspOK(clientMark)
-	} else {
-		s.readAndSend(clientMark, sfd, req.Size%maxReadPayLoad, false)
-	}
+	return f.Read(p)
 }
 
 func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStruct) {
@@ -318,54 +279,6 @@ func (s *session) cmdRemove(clientMark uint8, req wsfsprotocol.CmdRemoveStruct) 
 func (s *session) cmdRmDir(clientMark uint8, req wsfsprotocol.CmdRmDirStruct) {
 	//log.Debug().Uint8("Cm", clientMark).Str("Path", req.Path).Msg("Removing directory")
 	s.cmdRemove(clientMark, wsfsprotocol.CmdRemoveStruct{Path: req.Path})
-}
-
-func (s *session) readAtAndSend(clientMark uint8, fd *os.File, off uint64, size uint64, partial bool) (uint64, bool) {
-	buf := bufPool.Get().(*util.Buffer)
-	defer putBuf(buf)
-	buf.Write([]byte{clientMark, wsfsprotocol.ErrorOK})
-	readed, err := fd.ReadAt(buf.Bytes[buf.Written():][:int(size)], int64(off))
-	buf.Grow(readed)
-
-	if err != nil && err != io.EOF {
-		s.writeRspError(clientMark, osErrCode(err), "syscall error")
-		return 0, false
-	}
-	if partial && uint64(readed) == size {
-		buf.Bytes[1] = wsfsprotocol.ErrorPartialResponse
-	}
-	s.write(buf.Done())
-	return uint64(readed), true
-}
-
-func (s *session) cmdReadAt(clientMark uint8, req wsfsprotocol.CmdReadAtStruct) {
-	rsfd, ok := s.loadFD(req.FD)
-	if !ok {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
-		return
-	}
-	sfd := (*os.File)(rsfd.fd)
-	off := req.Offset
-
-	if req.Size < maxReadPayLoad {
-		s.readAtAndSend(clientMark, sfd, off, req.Size, false)
-		return
-	}
-	for range req.Size / maxReadPayLoad {
-		readed, ok := s.readAtAndSend(clientMark, sfd, off, maxReadPayLoad, true)
-		if !ok {
-			return
-		}
-		if readed < maxReadPayLoad {
-			return
-		}
-		off += readed
-	}
-	if req.Size%maxReadPayLoad == 0 {
-		s.writeRspOK(clientMark)
-	} else {
-		s.readAtAndSend(clientMark, sfd, off, req.Size%maxReadPayLoad, false)
-	}
 }
 
 func (s *session) cmdWriteAt(clientMark uint8, req wsfsprotocol.CmdWriteAtStruct) {

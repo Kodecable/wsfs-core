@@ -63,6 +63,22 @@ func TestDirectReadSlotDrainsErrorResponse(t *testing.T) {
 	putDirectReadSlot(slot)
 }
 
+func TestDirectReadSlotErrorAfterPartialResponse(t *testing.T) {
+	s := newDirectReadTestSession(t, 18)
+	slot := s.registerDirectRead(18, make([]byte, 8))
+	if _, err := s.readDirectResponse(18, wsfsprotocol.ErrorPartialResponse, bytes.NewReader([]byte("abc"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.readDirectResponse(18, wsfsprotocol.ErrorIO, bytes.NewReader([]byte("read failed"))); err != nil {
+		t.Fatal(err)
+	}
+	<-slot.done
+	defer putDirectReadSlot(slot)
+	if slot.n != 0 || slot.code != wsfsprotocol.ErrorIO || slot.err != nil {
+		t.Fatalf("result = n:%d code:%d err:%v", slot.n, slot.code, slot.err)
+	}
+}
+
 func TestDirectReadSlotRejectsOverflow(t *testing.T) {
 	s := newDirectReadTestSession(t, 19)
 	slot := s.registerDirectRead(19, make([]byte, 3))
@@ -79,11 +95,14 @@ func TestDirectReadSlotRejectsOverflow(t *testing.T) {
 func TestDirectReadSlotFinishesOnConnectionError(t *testing.T) {
 	s := newDirectReadTestSession(t, 20)
 	slot := s.registerDirectRead(20, make([]byte, 4))
+	if _, err := s.readDirectResponse(20, wsfsprotocol.ErrorPartialResponse, bytes.NewReader([]byte("abc"))); err != nil {
+		t.Fatal(err)
+	}
 	connDone := make(chan struct{})
 	s.failPending(connDone)
 	<-slot.done
-	if slot.err != ErrConnectionLost {
-		t.Fatalf("err = %v, want ErrConnectionLost", slot.err)
+	if slot.n != 0 || slot.err != ErrConnectionLost {
+		t.Fatalf("result = (%d, %v), want (0, ErrConnectionLost)", slot.n, slot.err)
 	}
 	if s.directReadSlots[20].Load() != nil {
 		t.Fatal("connection shutdown left direct read slot registered")
