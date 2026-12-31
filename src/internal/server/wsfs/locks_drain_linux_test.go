@@ -56,7 +56,7 @@ func openSessionFD(t *testing.T, s *session, path string) (uint32, int) {
 	if err != nil {
 		t.Fatalf("open %s: %v", path, err)
 	}
-	return s.newFD(sfd_t(rawFD)), rawFD
+	return s.newFD(sfd_t(rawFD), false), rawFD
 }
 
 func assertFlockConflict(t *testing.T, path string, wantConflict bool) {
@@ -661,7 +661,7 @@ func TestLockRetryRejectsReusedFD(t *testing.T) {
 			// the kernel's choice of descriptor for the next open.
 			s.fds.Delete(fd)
 			s.fdLast.Store(fd - 1)
-			if s.newFD(sfd_t(raw)) != fd {
+			if s.newFD(sfd_t(raw), false) != fd {
 				t.Fatal("failed to reuse FD")
 			}
 			time.Sleep(lockRetryMin)

@@ -405,6 +405,9 @@ human-readable string (section 4). "Empty" means no payload at all.
 Request: `Path path`, `OpenFlag oflag`, `u32 mode`
 Response: `u32 fd`
 
+For files opened with `O_DIRECT`, the client is responsible for aligning
+file offsets and I/O lengths as required by the backing filesystem.
+
 ### CmdClose (2)
 
 Request: `u32 fd`

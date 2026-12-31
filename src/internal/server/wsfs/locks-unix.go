@@ -109,7 +109,7 @@ func (s *session) cmdGetFileLock(clientMark uint8, req wsfsprotocol.CmdGetFileLo
 		s.reliableError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
-	sfd := int(*rsfd)
+	sfd := int(rsfd.fd)
 	if req.FileLock.Domain != wsfsprotocol.LOCK_DOMAIN_POSIX_OFD {
 		s.lockFDGuard.RUnlock()
 		s.reliableError(clientMark, wsfsprotocol.ErrorInvalid, "bad lock domain")
@@ -174,11 +174,11 @@ func (s *session) tryFileLock(w *lockWaiter) error {
 	// Both descriptor numbers can be reused after close. Compare the
 	// per-open pointer retained from the first attempt.
 	current, ok := s.loadFD(w.fd)
-	if !ok || (w.origSFD != nil && w.origSFD != current) {
+	if !ok || (w.original != nil && w.original != current) {
 		return syscall.EBADF
 	}
-	w.origSFD = current
-	sfd := int(*current)
+	w.original = current
+	sfd := int(current.fd)
 	lock := w.lock
 	switch lock.Domain {
 	case wsfsprotocol.LOCK_DOMAIN_FLOCK:

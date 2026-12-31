@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/util"
@@ -20,6 +21,21 @@ var (
 
 const writeStreamInputBuffer = 4
 const sessionFastBuffer = 32
+const directIOAlignment = 4 * 1024
+
+// Align the payload after the protocol header. Limit capacity so recycling
+// a buffer cannot expose the extra bytes past the end of the frame.
+func alignedBuffer(size, header int) []byte {
+	raw := make([]byte, size+directIOAlignment-1)
+	addr := uintptr(unsafe.Pointer(&raw[header]))
+	start := int(-addr % directIOAlignment)
+	return raw[start : start+size : start+size]
+}
+
+type fileHandle struct {
+	fd     sfd_t
+	direct bool
+}
 
 type session struct {
 	// Lock is available only while the session is hibernating.
@@ -50,7 +66,7 @@ type session struct {
 	connErr       error
 	connErrLock   sync.Mutex
 
-	fds          sync.Map // uint32 -> *sfd_t, unique per open
+	fds          sync.Map // uint32 -> *fileHandle, unique per open
 	fdLast       atomic.Uint32
 	writeStreams sync.Map
 
@@ -87,7 +103,7 @@ func newSession(registry *SessionRegistry, id string, username string, storage *
 	s.cmdGroup.SetLimit(64)
 	s.reliableGroup.SetLimit(64)
 	for range cap(s.fastBuffers) {
-		s.fastBuffers <- make([]byte, wsfsprotocol.MaxCommandLength)
+		s.fastBuffers <- alignedBuffer(wsfsprotocol.MaxCommandLength, 0)
 	}
 	return s
 }
@@ -100,23 +116,24 @@ func (s *session) releaseFastBuffer(buf []byte) {
 	s.fastBuffers <- buf[:cap(buf)]
 }
 
-func (s *session) newFD(sfd sfd_t) uint32 {
+func (s *session) newFD(sfd sfd_t, direct bool) uint32 {
+	handle := &fileHandle{fd: sfd, direct: direct}
 	var fd uint32
 	for {
 		fd = s.fdLast.Add(1)
-		if _, loaded := s.fds.LoadOrStore(fd, &sfd); !loaded {
+		if _, loaded := s.fds.LoadOrStore(fd, handle); !loaded {
 			break
 		}
 	}
 	return fd
 }
 
-func (s *session) loadFD(fd uint32) (*sfd_t, bool) {
+func (s *session) loadFD(fd uint32) (*fileHandle, bool) {
 	raw, ok := s.fds.Load(fd)
 	if !ok {
 		return nil, false
 	}
-	return raw.(*sfd_t), true
+	return raw.(*fileHandle), true
 }
 
 func (s *session) takeConn(conn *websocket.Conn, remoteAddr string) {
@@ -171,7 +188,7 @@ func (s *session) clearWriteStreams() {
 func (s *session) clearFDs() {
 	s.fds.Range(func(key, value any) bool {
 		s.fds.Delete(key)
-		closeSFD(*value.(*sfd_t))
+		closeSFD(value.(*fileHandle).fd)
 		return true
 	})
 	s.clearLockHandles()

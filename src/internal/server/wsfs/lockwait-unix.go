@@ -14,7 +14,7 @@ import (
 type lockWaiter struct {
 	mark         uint8
 	fd           uint32
-	origSFD      *sfd_t
+	original     *fileHandle
 	lock         wsfsprotocol.FileLockInfo
 	fastDuration time.Duration
 

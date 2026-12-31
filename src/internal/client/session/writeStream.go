@@ -20,6 +20,7 @@ type WriteStream struct {
 	writeErrCode uint8
 	writeErrDesc string
 	closed       bool
+	direct       bool
 }
 
 func (s *Session) OpenWriteStream(fd uint32, offset uint64, first []byte) (*WriteStream, error) {
@@ -32,12 +33,9 @@ func (s *Session) OpenWriteStream(fd uint32, offset uint64, first []byte) (*Writ
 		clientMark: clientMark,
 	}
 
-	firstChunk := first
-	rest := []byte(nil)
-	if len(first) > maxWriteStreamOpenPayload {
-		firstChunk = first[:maxWriteStreamOpenPayload]
-		rest = first[maxWriteStreamOpenPayload:]
-	}
+	_, stream.direct = s.directFDs.Load(fd)
+	size := writeChunkSize(len(first), maxWriteStreamOpenPayload, stream.direct)
+	firstChunk, rest := first[:size], first[size:]
 
 	connDone, ok := s.beginRequest(clientMark, wsfsprotocol.CmdWriteStreamOpen)
 	if !ok {
@@ -75,10 +73,7 @@ func (ws *WriteStream) Write(data []byte) error {
 	}
 
 	for len(data) > 0 {
-		chunk := data
-		if len(chunk) > maxWriteStreamDataPayload {
-			chunk = data[:maxWriteStreamDataPayload]
-		}
+		chunk := data[:writeChunkSize(len(data), maxWriteStreamDataPayload, ws.direct)]
 
 		if !ws.session.beginStreamRequest(ws.clientMark, wsfsprotocol.CmdWriteStreamData, ws.connDone) {
 			return errWriteStreamIO
@@ -131,12 +126,17 @@ func (ws *WriteStream) Close(last []byte) (written uint64, code uint8, desc stri
 	}
 
 	if len(last) > maxWriteStreamDataPayload {
-		if err := ws.Write(last[:len(last)-maxWriteStreamDataPayload]); err != nil {
+		prefix := len(last) - maxWriteStreamDataPayload
+		if ws.direct {
+			// Keep the start of the final frame aligned even for a short tail.
+			prefix += (-prefix) & (directIOAlignment - 1)
+		}
+		if err := ws.Write(last[:prefix]); err != nil {
 			ws.closed = true
 			ws.abortAndRelease()
 			return 0, wsfsprotocol.ErrorUnknown, err.Error()
 		}
-		last = last[len(last)-maxWriteStreamDataPayload:]
+		last = last[prefix:]
 	}
 	ws.closed = true
 

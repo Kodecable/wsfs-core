@@ -32,7 +32,7 @@ var (
 	errInvalidXAttrList = errors.New("invalid xattr list")
 	bufPool             = sync.Pool{
 		New: func() any {
-			return util.NewBuffer(MaxMsgSize)
+			return &util.Buffer{Bytes: alignedBuffer(MaxMsgSize, 2)}
 		},
 	}
 )
@@ -570,7 +570,7 @@ func (s *session) cmdWriteStreamOpen(clientMark uint8, req wsfsprotocol.CmdWrite
 	}
 
 	s.cmdGroup.Go(func() error {
-		stream.run(*rsfd, req.Offset)
+		stream.run(rsfd.fd, req.Offset)
 		return nil
 	})
 

@@ -42,6 +42,19 @@ func (d DirItem) PrefetchReady() <-chan struct{} {
 	return d.childReady
 }
 
+const directIOAlignment = 4 * 1024
+
+// Only round down intermediate chunks. Never pad the caller's last bytes.
+func writeChunkSize(remaining, limit int, direct bool) int {
+	if remaining <= limit {
+		return remaining
+	}
+	if direct {
+		return limit / directIOAlignment * directIOAlignment
+	}
+	return limit
+}
+
 const maxWritePayload int = maxFrameSize - 6 // header(2) + FD(4)
 
 func appendDirItemsFromReader(list []DirItem, r *bytes.Reader) ([]DirItem, error) {
@@ -360,10 +373,14 @@ func (s *Session) CmdOpen(path string, oflag uint32, fmode uint32) (uint32, uint
 		log.Error().Err(err).Msg("Failed to decode CmdOpen response")
 		return 0, wsfsprotocol.ErrorIO
 	}
+	if oflag&wsfsprotocol.O_DIRECT != 0 {
+		s.directFDs.Store(rsp.FD, struct{}{})
+	}
 	return rsp.FD, code
 }
 
 func (s *Session) CmdClose(fd uint32) uint8 {
+	s.directFDs.Delete(fd)
 	clientMark, ok := s.newClientMark()
 	if !ok {
 		return wsfsprotocol.ErrorIO
@@ -514,71 +531,61 @@ func (s *Session) CmdReadLink(lpath string) (tpath string, code uint8) {
 }
 
 func (s *Session) CmdWrite(fd uint32, data []byte) (written uint64, code uint8) {
+	if len(data) <= maxWritePayload {
+		return s.writeOnce(fd, data)
+	}
+	_, direct := s.directFDs.Load(fd)
+	for len(data) > 0 {
+		size := writeChunkSize(len(data), maxWritePayload, direct)
+		n, code := s.writeOnce(fd, data[:size])
+		written += n
+		if code != wsfsprotocol.ErrorOK || n != uint64(size) {
+			return written, code
+		}
+		data = data[size:]
+	}
+	return written, wsfsprotocol.ErrorOK
+}
+
+func (s *Session) writeOnce(fd uint32, data []byte) (written uint64, code uint8) {
 	clientMark, ok := s.newClientMark()
 	if !ok {
 		return 0, wsfsprotocol.ErrorIO
 	}
 
-	if len(data) <= maxWritePayload {
-		connDone, ok := s.beginUserRequest(clientMark, wsfsprotocol.CmdWrite)
-		if !ok {
-			s.releaseClientMark(clientMark)
-			return 0, wsfsprotocol.ErrorIO
-		}
-		err := wsfsprotocol.CmdWriteStruct{FD: fd, Data: data}.WriteAsWSMsg(s.writer, &s.writeBuf)
-		s.writeDone(err)
-		if err != nil {
-			s.releaseClientMark(clientMark)
-			return 0, wsfsprotocol.ErrorIO
-		}
-
-		rspBuf, waitErr := s.waitResponse(clientMark, connDone)
-		if waitErr != nil {
-			s.releaseClientMark(clientMark)
-			return 0, wsfsprotocol.ErrorIO
-		}
+	connDone, ok := s.beginUserRequest(clientMark, wsfsprotocol.CmdWrite)
+	if !ok {
 		s.releaseClientMark(clientMark)
-		code = rspBuf.Bytes[1]
-
-		if code != wsfsprotocol.ErrorOK {
-			bufPool.Put(rspBuf)
-			return
-		}
-
-		var rsp wsfsprotocol.RspWrite
-		err = wsfsprotocol.ReadRspWriteFromReader(&rsp, bytes.NewReader(rspBuf.Bytes[2:rspBuf.Written()]))
-		bufPool.Put(rspBuf)
-		if err != nil {
-			log.Error().Err(err).Msg("Failed to decode CmdWrite response")
-			return 0, wsfsprotocol.ErrorIO
-		}
-		return rsp.Written, code
+		return 0, wsfsprotocol.ErrorIO
+	}
+	err := wsfsprotocol.CmdWriteStruct{FD: fd, Data: data}.WriteAsWSMsg(s.writer, &s.writeBuf)
+	s.writeDone(err)
+	if err != nil {
+		s.releaseClientMark(clientMark)
+		return 0, wsfsprotocol.ErrorIO
 	}
 
-	var off int
+	rspBuf, waitErr := s.waitResponse(clientMark, connDone)
+	if waitErr != nil {
+		s.releaseClientMark(clientMark)
+		return 0, wsfsprotocol.ErrorIO
+	}
 	s.releaseClientMark(clientMark)
+	code = rspBuf.Bytes[1]
 
-	nChunks := len(data) / maxWritePayload
-	lastSize := len(data) % maxWritePayload
-
-	for i := 0; i < nChunks; i++ {
-		chunk := data[off : off+maxWritePayload]
-		n, code := s.CmdWrite(fd, chunk)
-		if code != wsfsprotocol.ErrorOK {
-			return uint64(off), code
-		}
-		off += int(n)
+	if code != wsfsprotocol.ErrorOK {
+		bufPool.Put(rspBuf)
+		return
 	}
 
-	if lastSize > 0 {
-		n, code := s.CmdWrite(fd, data[off:])
-		if code != wsfsprotocol.ErrorOK {
-			return uint64(off), code
-		}
-		off += int(n)
+	var rsp wsfsprotocol.RspWrite
+	err = wsfsprotocol.ReadRspWriteFromReader(&rsp, bytes.NewReader(rspBuf.Bytes[2:rspBuf.Written()]))
+	bufPool.Put(rspBuf)
+	if err != nil {
+		log.Error().Err(err).Msg("Failed to decode CmdWrite response")
+		return 0, wsfsprotocol.ErrorIO
 	}
-
-	return uint64(off), wsfsprotocol.ErrorOK
+	return rsp.Written, code
 }
 
 func (s *Session) CmdSeek(fd uint32, whence uint8, off int64) (pos uint64, code uint8) {

@@ -52,6 +52,8 @@ var (
 )
 
 type Session struct {
+	directFDs sync.Map // uint32 -> struct{}, retained across session resumes
+
 	exitErr error
 	exitWg  sync.WaitGroup
 	reDial  ReDialFunc
