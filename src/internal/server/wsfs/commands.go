@@ -135,8 +135,9 @@ func (s *session) readlinkTarget(apath, target string) (string, uint8) {
 		if realBase, err := filepath.EvalSymlinks(base); err == nil && s.storage.Contains(realBase) {
 			base = realBase
 		}
-		target = filepath.Clean(filepath.Join(base, target))
+		target = filepath.Join(base, target)
 	}
+	target = filepath.Clean(target)
 	// A link to the storage root itself has no target a client could follow:
 	// trimming the root would leave an empty path.
 	if target == s.storage.Path {
@@ -165,8 +166,9 @@ func (s *session) restrictingSymlinkByFileInfo(base string, fi fs.FileInfo, time
 	}
 
 	if target[0] != '/' {
-		target = path.Clean(base + target)
+		target = base + target
 	}
+	target = path.Clean(target)
 
 	if s.storage.Contains(target) {
 		return fi, times, nil
