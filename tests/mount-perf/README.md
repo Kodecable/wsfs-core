@@ -1,4 +1,6 @@
-# Linux Performance Analysis
+# Linux Mount Performance Analysis
+
+For direct protocol operations over loopback, see [server-perf](../server-perf/).
 
 This directory is a Linux-only end-to-end performance harness for one large,
 continuous file transfer through a real WSFS mount.
@@ -109,7 +111,7 @@ cd src
 CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOAMD64=v1 \
   go build -o /tmp/wsfs-current-vector-linux-amd64
 
-cd ../tests/perf
+cd ../tests/mount-perf
 taskset -c 2,4,6,8,10 go run . \
   --wsfs-bin /tmp/wsfs-current-vector-linux-amd64 \
   --output /tmp/wsfs-perf-current-record-4g \
@@ -147,7 +149,7 @@ First build the binary with symbols retained. From the repository root:
 Then run the harness from this directory:
 
 ```shell
-cd tests/perf
+cd tests/mount-perf
 go run . \
   --wsfs-bin ../../build/output/wsfs-linux-amd64 \
   --size 16GiB \

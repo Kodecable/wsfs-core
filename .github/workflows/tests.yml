@@ -27,6 +27,7 @@ jobs:
           cache-dependency-path: |
             src/go.sum
             tests/mount-blackbox/go.sum
+            tests/server-perf/go.sum
 
       - name: Build and vet
         working-directory: src
@@ -52,7 +53,7 @@ jobs:
         env:
           CGO_ENABLED: "1"
         run: |
-          for module in tests/mount-blackbox tests/perf; do
+          for module in tests/mount-blackbox tests/mount-perf tests/server-perf; do
             echo "== ${module}"
             (cd "${module}" && go vet ./... && go test ./... && go test -race ./...)
           done
