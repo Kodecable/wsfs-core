@@ -4,14 +4,16 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
 
 func TestSelection(t *testing.T) {
 	all, err := selectCases("", time.Second)
-	if err != nil || len(all) != 6 || warmup != 60*time.Second {
+	if err != nil || len(all) != 10 || warmup != 60*time.Second {
 		t.Fatalf("registry: %d %v", len(all), err)
 	}
 	old := registry
@@ -45,10 +47,35 @@ type fakeIO struct {
 	t                              *testing.T
 	now                            time.Time
 	live                           map[byte]int
+	partial                        map[byte]bool
 	sent, received, rewinds, depth int
 	op                             byte
 	data                           [blockSize]byte
 	corrupt                        bool
+}
+
+func makeDirents(from, to int) []byte {
+	var out []byte
+	for i := from; i < to; i++ {
+		name := fmt.Sprintf("file-%02d", i)
+		var hdr [2]byte
+		le.PutUint16(hdr[:], uint16(len(name)))
+		out = append(out, hdr[:]...)
+		out = append(out, name...)
+		var fi [fileInfoSize]byte
+		le.PutUint32(fi[8:], 0600)
+		le.PutUint32(fi[13:], 1)
+		out = append(out, fi[:]...)
+	}
+	return out
+}
+
+func makeStatReply() []byte {
+	var fi [fileInfoSize]byte
+	le.PutUint64(fi[:], statFileSize)
+	le.PutUint32(fi[8:], 0600)
+	le.PutUint32(fi[13:], 1)
+	return fi[:]
 }
 
 func (f *fakeIO) send(_ context.Context, mark byte, b int, v uint64) error {
@@ -73,7 +100,7 @@ func (f *fakeIO) send(_ context.Context, mark byte, b int, v uint64) error {
 	return nil
 }
 
-func (f *fakeIO) receive(context.Context) (byte, []byte, error) {
+func (f *fakeIO) receive(context.Context) (byte, bool, []byte, error) {
 	if f.received < 100 && len(f.live) != f.depth {
 		f.t.Fatal("window not refilled")
 	}
@@ -82,18 +109,41 @@ func (f *fakeIO) receive(context.Context) (byte, []byte, error) {
 	if !ok {
 		f.t.Fatal("unexpected mark schedule")
 	}
+	if f.op == readDir {
+		if f.corrupt {
+			delete(f.live, mark)
+			f.received++
+			f.now = f.now.Add(time.Microsecond)
+			return mark, false, makeDirents(0, dirEntries-1), nil
+		}
+		if !f.partial[mark] {
+			if f.partial == nil {
+				f.partial = map[byte]bool{}
+			}
+			f.partial[mark] = true
+			return mark, true, makeDirents(0, dirEntries/2), nil
+		}
+		delete(f.partial, mark)
+		delete(f.live, mark)
+		f.received++
+		f.now = f.now.Add(time.Microsecond)
+		return mark, false, makeDirents(dirEntries/2, dirEntries), nil
+	}
 	delete(f.live, mark)
 	f.received++
 	f.now = f.now.Add(time.Microsecond)
 	if f.corrupt {
-		return mark, nil, nil
+		return mark, false, nil, nil
 	}
 	if f.op == writeAt {
 		le.PutUint64(f.data[:], blockSize)
-		return mark, f.data[:8], nil
+		return mark, false, f.data[:8], nil
+	}
+	if f.op == getAttr {
+		return mark, false, makeStatReply(), nil
 	}
 	fillBlock(f.data[:], b, 0)
-	return mark, f.data[:], nil
+	return mark, false, f.data[:], nil
 }
 
 func (f *fakeIO) rewind(context.Context) error {
@@ -105,7 +155,8 @@ func (f *fakeIO) rewind(context.Context) error {
 }
 
 func TestSlidingWindow(t *testing.T) {
-	for _, op := range []byte{readAt, writeAt, read} {
+	dirBytes := uint64(len(makeDirents(0, dirEntries)))
+	for _, op := range []byte{readAt, writeAt, read, readDir, getAttr} {
 		for _, depth := range []int{1, 16} {
 			f := &fakeIO{t: t, op: op, depth: depth, live: map[byte]int{}}
 			versions := make([]uint64, blocks)
@@ -114,8 +165,14 @@ func TestSlidingWindow(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if m.elapsed != duration || m.completed != blocks+100 || m.submitted != m.completed+uint64(depth) || m.bytes != m.completed*blockSize || len(f.live) != 0 || f.sent != f.received {
-				t.Fatalf("op %d d%d submitted %d completed %d live %d", op, depth, m.submitted, m.completed, len(f.live))
+			wantBytes := m.completed * blockSize
+			if op == readDir {
+				wantBytes = m.completed * dirBytes
+			} else if op == getAttr {
+				wantBytes = m.completed * fileInfoSize
+			}
+			if m.elapsed != duration || m.completed != blocks+100 || m.submitted != m.completed+uint64(depth) || m.bytes != wantBytes || len(f.live) != 0 || f.sent != f.received {
+				t.Fatalf("op %d d%d submitted %d completed %d bytes %d/%d live %d", op, depth, m.submitted, m.completed, m.bytes, wantBytes, len(f.live))
 			}
 			if op == read && f.rewinds != 1 {
 				t.Fatal("missing rewind")
@@ -192,7 +249,7 @@ func TestAffinity(t *testing.T) {
 // At t=50us the queue must still be full. The first measured reply was
 // issued during warmup, and its latency includes time spent before t=50us.
 func TestContinuousWarmup(t *testing.T) {
-	for _, op := range []byte{readAt, writeAt, read} {
+	for _, op := range []byte{readAt, writeAt, read, readDir, getAttr} {
 		for _, depth := range []int{1, 16} {
 			f := &fakeIO{t: t, op: op, depth: depth, live: map[byte]int{}}
 			window := period{start: f.now.Add(50 * time.Microsecond), duration: 100 * time.Microsecond}
@@ -207,6 +264,39 @@ func TestContinuousWarmup(t *testing.T) {
 				t.Fatalf("cross-boundary latency %v", m.percentile(1))
 			}
 		}
+	}
+}
+
+func TestDirAndStatFixtures(t *testing.T) {
+	dir := t.TempDir()
+	if err := prepareDir(dir); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(filepath.Join(dir, "dir"))
+	if err != nil || len(entries) != dirEntries {
+		t.Fatalf("dir entries: %d %v", len(entries), err)
+	}
+	if err := prepareStatFile(dir); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(dir, "stat"))
+	if err != nil || info.Size() != statFileSize {
+		t.Fatalf("stat file: %v %v", info, err)
+	}
+	seen, err := parseDirChunk(makeDirents(0, dirEntries), 0)
+	if err != nil || seen != (1<<dirEntries)-1 {
+		t.Fatalf("parseDirChunk: %#x %v", seen, err)
+	}
+	if _, err := parseDirChunk(makeDirents(0, 1), seen); err == nil {
+		t.Fatal("accepted duplicate dirent")
+	}
+	if err := validateStatReply(makeStatReply()); err != nil {
+		t.Fatal(err)
+	}
+	bad := makeStatReply()
+	le.PutUint64(bad, 0)
+	if err := validateStatReply(bad); err == nil {
+		t.Fatal("accepted wrong stat size")
 	}
 }
 

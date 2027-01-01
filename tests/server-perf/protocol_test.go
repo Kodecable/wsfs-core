@@ -25,18 +25,19 @@ func pair(t *testing.T) (*session, socket) {
 			t.Fatal(err)
 		}
 	}
-	return &session{sock: socket(fds[0]), reader: bufio.NewReader(socket(fds[0])), masks: bufio.NewReader(bytes.NewReader([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}))}, socket(fds[1])
+	return &session{sock: socket(fds[0]), reader: bufio.NewReader(socket(fds[0])), masks: bufio.NewReader(bytes.NewReader([]byte{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20}))}, socket(fds[1])
 }
 
 func TestMaskedRequests(t *testing.T) {
 	s, peer := pair(t)
 	s.fd = 123
-	for i, op := range []byte{read, readAt, writeAt} {
+	s.path = "/dir"
+	for i, op := range []byte{read, readAt, writeAt, readDir, getAttr} {
 		s.op = op
 		if err := s.send(t.Context(), 6, 31, 2); err != nil {
 			t.Fatal(err)
 		}
-		size := []int{14, 22, 14 + blockSize}[i]
+		size := []int{14, 22, 14 + blockSize, 4 + len(s.path), 4 + len(s.path)}[i]
 		h := 2
 		if size >= 126 {
 			h = 4
@@ -55,8 +56,17 @@ func TestMaskedRequests(t *testing.T) {
 		for j := range p {
 			p[j] ^= a[h+j%4]
 		}
-		if p[0] != 6 || p[1] != op || le.Uint32(p[2:]) != 123 {
+		if p[0] != 6 || p[1] != op {
 			t.Fatal("bad header")
+		}
+		if op == readDir || op == getAttr {
+			if int(le.Uint16(p[2:])) != len(s.path) || string(p[4:]) != s.path {
+				t.Fatal("wrong path")
+			}
+			continue
+		}
+		if le.Uint32(p[2:]) != 123 {
+			t.Fatal("bad fd")
 		}
 		if op != read && le.Uint64(p[6:]) != 31*blockSize {
 			t.Fatal("wrong offset")
@@ -76,9 +86,9 @@ func TestFragmentedResponseWithPing(t *testing.T) {
 	if err := peer.writeAll([]byte{2, 2, 7, 0, 0x89, 1, 99, 0x80, 2, 8, 9}); err != nil {
 		t.Fatal(err)
 	}
-	mark, p, err := s.receive(t.Context())
-	if err != nil || mark != 7 || !bytes.Equal(p, []byte{8, 9}) {
-		t.Fatalf("reply %d %v %v", mark, p, err)
+	mark, partial, p, err := s.receive(t.Context())
+	if err != nil || partial || mark != 7 || !bytes.Equal(p, []byte{8, 9}) {
+		t.Fatalf("reply %d %v %v %v", mark, partial, p, err)
 	}
 	var pong [7]byte
 	if _, err = io.ReadFull(peer, pong[:]); err != nil || pong != [7]byte{0x8a, 129, 1, 2, 3, 4, 99 ^ 1} {
@@ -86,10 +96,25 @@ func TestFragmentedResponseWithPing(t *testing.T) {
 	}
 }
 
+func TestPartialResponse(t *testing.T) {
+	s, peer := pair(t)
+	if err := peer.writeAll([]byte{0x82, 3, 5, statusPartial, 42, 0x82, 3, 5, statusOK, 99}); err != nil {
+		t.Fatal(err)
+	}
+	mark, partial, p, err := s.receive(t.Context())
+	if err != nil || !partial || mark != 5 || !bytes.Equal(p, []byte{42}) {
+		t.Fatalf("partial reply %d %v %v %v", mark, partial, p, err)
+	}
+	mark, partial, p, err = s.receive(t.Context())
+	if err != nil || partial || mark != 5 || !bytes.Equal(p, []byte{99}) {
+		t.Fatalf("final reply %d %v %v %v", mark, partial, p, err)
+	}
+}
+
 func TestRejectBadReply(t *testing.T) {
-	for _, frame := range [][]byte{{130, 2, 1, 5}, {130, 1, 2}, {130, 126, 16, 3}, {130, 127}, {130, 128}, {129, 2, 1, 0}, {128, 2, 1, 0}, {130, 2, 1}} {
+	for _, frame := range [][]byte{{130, 2, 1, 5}, {130, 1, 2}, {130, 126, 128, 1}, {130, 127}, {130, 128}, {129, 2, 1, 0}, {128, 2, 1, 0}, {130, 2, 1}} {
 		s := session{reader: bufio.NewReader(bytes.NewReader(frame))}
-		if _, _, err := s.receive(t.Context()); err == nil {
+		if _, _, _, err := s.receive(t.Context()); err == nil {
 			t.Errorf("accepted %v", frame)
 		}
 	}
@@ -104,9 +129,9 @@ func TestReceiveNoAllocations(t *testing.T) {
 	allocs := testing.AllocsPerRun(100, func() {
 		src.Reset(data)
 		s.reader.Reset(src)
-		_, p, err := s.receive(ctx)
-		if err != nil || len(p) != blockSize {
-			t.Fatalf("length %d err %v", len(p), err)
+		_, partial, p, err := s.receive(ctx)
+		if err != nil || partial || len(p) != blockSize {
+			t.Fatalf("partial %v length %d err %v", partial, len(p), err)
 		}
 	})
 	if allocs != 0 {

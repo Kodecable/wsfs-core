@@ -90,19 +90,24 @@ func runCase(ctx context.Context, opt options, b selection) (r result, err error
 	r.ServerCPUs = opt.serverCPUs
 	r.ClientCPUs = opt.clientCPUs
 	r.WarmupSeconds = warmup.Seconds()
-	r.Pages = fileSize / os.Getpagesize()
 	dir, err := os.MkdirTemp(opt.dir, "wsfs-")
 	if err != nil {
 		return r, err
 	}
 	defer os.RemoveAll(dir)
-	f, err := prepareFile(dir)
-	if err != nil {
-		return r, err
+	var fix *fixture
+	if b.prepare != nil {
+		fix, err = b.prepare(dir)
+		if err != nil {
+			return r, err
+		}
+		if fix.close != nil {
+			defer fix.close()
+		}
+		r.Pages = fix.pages
 	}
-	defer f.Close()
 	var fs unix.Statfs_t
-	if err = unix.Fstatfs(int(f.Fd()), &fs); err != nil {
+	if err = unix.Statfs(dir, &fs); err != nil {
 		return r, err
 	}
 	switch uint32(fs.Type) {
@@ -135,6 +140,11 @@ func runCase(ctx context.Context, opt options, b selection) (r result, err error
 		return r, err
 	}
 	defer s.close()
+	if fix != nil && fix.open != nil {
+		if err = fix.open(ctx, s); err != nil {
+			return r, err
+		}
+	}
 	var m metrics
 	var finish func() ([]sample, error)
 	if b.timed != nil {
@@ -181,15 +191,14 @@ func runCase(ctx context.Context, opt options, b selection) (r result, err error
 	r.P999us = m.percentile(999)
 	r.ClientCPUusPerOp = samples[len(samples)-1].ClientCPUSeconds * 1e6 / float64(m.completed)
 	r.ServerCPUusPerOp = samples[len(samples)-1].CPUSeconds * 1e6 / float64(m.completed)
-	if r.ResidentAfter, err = residentPages(f); err != nil {
-		return r, err
+	if fix != nil && fix.verify != nil {
+		closing, cancel := context.WithTimeout(ctx, 5*time.Second)
+		defer cancel()
+		if r.ResidentAfter, err = fix.verify(closing, s); err != nil {
+			return r, err
+		}
 	}
-	closing, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	if err = s.closeFile(closing); err != nil {
-		return r, err
-	}
-	return r, verifyWrites(f, s.versions)
+	return r, nil
 }
 
 func run() error {

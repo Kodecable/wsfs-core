@@ -20,10 +20,16 @@ import (
 )
 
 const (
-	protocol      = "WSFS.draft.12"
-	read     byte = 3
-	readAt   byte = 17
-	writeAt  byte = 18
+	protocol           = "WSFS.draft.12"
+	maxMsgSize         = 32 << 10
+	read          byte = 3
+	readDir       byte = 4
+	getAttr       byte = 9
+	readAt        byte = 17
+	writeAt       byte = 18
+	statusOK      byte = 0
+	statusPartial byte = 1
+	fileInfoSize       = 89
 )
 
 // Use a blocking socket throughout the data path. Set kernel timeouts so
@@ -69,9 +75,10 @@ type session struct {
 	random         *os.File
 	fd             uint32
 	op             byte
+	path           string
 	tx             [14 + blockSize]byte
 	wire           [8 + 14 + blockSize]byte
-	rx             [2 + blockSize]byte
+	rx             [maxMsgSize]byte
 	controlPayload [125]byte
 	versions       []uint64
 }
@@ -119,14 +126,25 @@ func connect(ctx context.Context, addr string) (*session, error) {
 	if err = s.upgrade(addr); err != nil {
 		return nil, err
 	}
-	// Open /data O_RDWR without creation or truncation.
-	reply, err := s.control(ctx, []byte{255, 1, 5, 0, '/', 'd', 'a', 't', 'a', 2, 0, 0, 0, 0, 0, 0, 0}, 4)
-	if err != nil {
-		return nil, fmt.Errorf("open: %w", err)
-	}
-	s.fd = le.Uint32(reply)
 	ok = true
 	return s, nil
+}
+
+func (s *session) openFile(ctx context.Context, path string) error {
+	// Open path O_RDWR without creation or truncation.
+	p := s.tx[:]
+	p[0], p[1] = 255, 1
+	le.PutUint16(p[2:], uint16(len(path)))
+	copy(p[4:], path)
+	off := 4 + len(path)
+	le.PutUint32(p[off:], 2)   // O_RDWR
+	le.PutUint32(p[off+4:], 0) // FMode
+	reply, err := s.control(ctx, p[:off+8], 4)
+	if err != nil {
+		return fmt.Errorf("open: %w", err)
+	}
+	s.fd = le.Uint32(reply)
+	return nil
 }
 
 func (s *session) upgrade(addr string) error {
@@ -184,69 +202,69 @@ func (s *session) frame(ctx context.Context, opcode byte, p []byte) error {
 	return s.sock.writeAll(a[:h+4+len(p)])
 }
 
-func (s *session) receive(ctx context.Context) (byte, []byte, error) {
+func (s *session) receive(ctx context.Context) (byte, bool, []byte, error) {
 	control := s.controlPayload[:]
 	total := 0
 	continuation := false
 	for {
 		if err := ctx.Err(); err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 		first, err := s.reader.ReadByte()
 		if err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 		second, err := s.reader.ReadByte()
 		if err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 		opcode, fin := first&15, first&128 != 0
 		if first&0x70 != 0 || second&128 != 0 || second == 127 {
-			return 0, nil, fmt.Errorf("invalid or oversized server frame")
+			return 0, false, nil, fmt.Errorf("invalid or oversized server frame")
 		}
 		n := int(second)
 		if opcode >= 8 {
 			if !fin || n > 125 {
-				return 0, nil, fmt.Errorf("invalid control frame")
+				return 0, false, nil, fmt.Errorf("invalid control frame")
 			}
 			if _, err := io.ReadFull(s.reader, control[:n]); err != nil {
-				return 0, nil, err
+				return 0, false, nil, err
 			}
 			switch opcode {
 			case 8:
-				return 0, nil, fmt.Errorf("server closed websocket")
+				return 0, false, nil, fmt.Errorf("server closed websocket")
 			case 9:
 				if err := s.frame(ctx, 10, control[:n]); err != nil {
-					return 0, nil, err
+					return 0, false, nil, err
 				}
 			case 10:
 			default:
-				return 0, nil, fmt.Errorf("unexpected control opcode %d", opcode)
+				return 0, false, nil, fmt.Errorf("unexpected control opcode %d", opcode)
 			}
 			continue
 		}
 		if (!continuation && opcode != 2) || (continuation && opcode != 0) {
-			return 0, nil, fmt.Errorf("unexpected data opcode %d", opcode)
+			return 0, false, nil, fmt.Errorf("unexpected data opcode %d", opcode)
 		}
 		if n == 126 {
 			hi, err := s.reader.ReadByte()
 			if err != nil {
-				return 0, nil, err
+				return 0, false, nil, err
 			}
 			lo, err := s.reader.ReadByte()
 			if err != nil {
-				return 0, nil, err
+				return 0, false, nil, err
 			}
 			n = int(hi)<<8 | int(lo)
 			if n < 126 {
-				return 0, nil, fmt.Errorf("invalid extended length")
+				return 0, false, nil, fmt.Errorf("invalid extended length")
 			}
 		}
 		if n > len(s.rx)-total {
-			return 0, nil, fmt.Errorf("oversized response")
+			return 0, false, nil, fmt.Errorf("oversized response")
 		}
 		if _, err := io.ReadFull(s.reader, s.rx[total:total+n]); err != nil {
-			return 0, nil, err
+			return 0, false, nil, err
 		}
 		total += n
 		if fin {
@@ -255,23 +273,23 @@ func (s *session) receive(ctx context.Context) (byte, []byte, error) {
 		continuation = true
 	}
 	if total < 2 {
-		return 0, nil, fmt.Errorf("truncated response")
+		return 0, false, nil, fmt.Errorf("truncated response")
 	}
-	if s.rx[1] != 0 {
-		return 0, nil, fmt.Errorf("mark %d: WSFS error %d: %q", s.rx[0], s.rx[1], s.rx[2:total])
+	if s.rx[1] != statusOK && s.rx[1] != statusPartial {
+		return 0, false, nil, fmt.Errorf("mark %d: WSFS error %d: %q", s.rx[0], s.rx[1], s.rx[2:total])
 	}
-	return s.rx[0], s.rx[2:total], nil
+	return s.rx[0], s.rx[1] == statusPartial, s.rx[2:total], nil
 }
 
 func (s *session) control(ctx context.Context, p []byte, size int) ([]byte, error) {
 	if err := s.frame(ctx, 2, p); err != nil {
 		return nil, err
 	}
-	mark, reply, err := s.receive(ctx)
+	mark, partial, reply, err := s.receive(ctx)
 	if err != nil {
 		return nil, err
 	}
-	if mark != p[0] || len(reply) != size {
+	if partial || mark != p[0] || len(reply) != size {
 		return nil, fmt.Errorf("invalid reply to command %d", p[1])
 	}
 	return reply, nil
@@ -298,18 +316,24 @@ func (s *session) closeFile(ctx context.Context) error {
 func (s *session) send(ctx context.Context, mark byte, b int, version uint64) error {
 	p := s.tx[:]
 	p[0], p[1] = mark, s.op
-	le.PutUint32(p[2:], s.fd)
 	switch s.op {
 	case read:
+		le.PutUint32(p[2:], s.fd)
 		le.PutUint64(p[6:], blockSize)
 		p = p[:14]
 	case readAt:
+		le.PutUint32(p[2:], s.fd)
 		le.PutUint64(p[6:], uint64(b*blockSize))
 		le.PutUint64(p[14:], blockSize)
 		p = p[:22]
 	case writeAt:
+		le.PutUint32(p[2:], s.fd)
 		le.PutUint64(p[6:], uint64(b*blockSize))
 		fillBlock(p[14:], b, version)
+	case readDir, getAttr:
+		le.PutUint16(p[2:], uint16(len(s.path)))
+		copy(p[4:], s.path)
+		p = p[:4+len(s.path)]
 	default:
 		return fmt.Errorf("unsupported op %d", s.op)
 	}
