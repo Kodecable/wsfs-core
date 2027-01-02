@@ -73,7 +73,7 @@ func parseNonNegInt64(s string) (int64, error) {
 // parseContentRange parses a Content-Range header for Apache-style Partial PUT.
 //
 // Follows RFC 9110 §14.4 and Apache mod_dav's dav_parse_range:
-//   Content-Range: bytes <first-pos>-<last-pos>/(<complete-length>|*)
+// Content-Range: bytes <first-pos>-<last-pos>/(<complete-length>|*)
 func parseContentRange(s string) (writeOffset, error) {
 	if len(s) < 6 || !strings.EqualFold(s[:6], "bytes ") {
 		return writeOffset{}, errMalformedRange
