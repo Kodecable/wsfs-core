@@ -13,9 +13,7 @@ import (
 )
 
 func TestReadResponses(t *testing.T) {
-	s := lockTestSession(t)
-	conn := resumeLockSession(t, s)
-	defer hibernateLockSession(t, s, conn)
+	s, conn := newConnectedTestSession(t)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	type step struct {

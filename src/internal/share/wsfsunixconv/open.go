@@ -8,25 +8,31 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-var (
-	OpenFlagFromUnix        = map[int]uint32{}
-	AcceptdUnixOpenFlagBits int
-	AcceptdWSFSOpenFlagBits uint32
-)
-
-func init() {
-	OpenFlagFromUnix[unix.O_RDONLY] = wsfsprotocol.O_RDONLY
-	OpenFlagFromUnix[unix.O_WRONLY] = wsfsprotocol.O_WRONLY
-	OpenFlagFromUnix[unix.O_RDWR] = wsfsprotocol.O_RDWR
-	AcceptdUnixOpenFlagBits |= unix.O_ACCMODE
-	AcceptdWSFSOpenFlagBits |= wsfsprotocol.O_ACCMODE
-
-	for protocol, platform := range OpenFlagToUnix {
-		if protocol&wsfsprotocol.O_ACCMODE != 0 {
-			continue
-		}
-		OpenFlagFromUnix[platform] = protocol
-		AcceptdUnixOpenFlagBits |= platform
-		AcceptdWSFSOpenFlagBits |= protocol
+// OpenFlagsFromUnix removes local-only flags and rejects unknown or incomplete options.
+func OpenFlagsFromUnix(in int) (uint32, bool) {
+	in &^= IgnoredUnixOpenFlagBits
+	var out uint32
+	switch in & unix.O_ACCMODE {
+	case unix.O_RDONLY:
+		out |= wsfsprotocol.O_RDONLY
+	case unix.O_WRONLY:
+		out |= wsfsprotocol.O_WRONLY
+	case unix.O_RDWR:
+		out |= wsfsprotocol.O_RDWR
+	default:
+		return 0, false
 	}
+
+	rest := in &^ unix.O_ACCMODE
+	for _, option := range wsfsprotocol.OpenOptions {
+		bits := OpenFlagToUnix[option]
+		if bits != 0 && rest&bits == bits {
+			out |= option
+			rest &^= bits
+		}
+	}
+	if rest != 0 {
+		return 0, false
+	}
+	return out, true
 }

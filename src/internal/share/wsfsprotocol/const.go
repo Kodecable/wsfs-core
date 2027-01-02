@@ -11,7 +11,11 @@ const (
 	WSSubprotocol                = "WSFS.draft.12"
 )
 
-const MaxErrorDescLength int = MaxResponseLength - 4 // header(2) + string length prefix(2)
+// Single-string responses have a two-byte header and a two-byte length prefix.
+const (
+	MaxReadlinkTargetLength = MaxResponseLength - 4
+	MaxErrorDescLength      = MaxResponseLength - 4
+)
 
 const (
 	CmdOpen            uint8 = 1
@@ -99,10 +103,9 @@ const (
 	O_DIRECT    uint32 = 0x4000
 )
 
-var OpenFlags = []uint32{
-	O_RDONLY,
-	O_WRONLY,
-	O_RDWR,
+// OpenOptions excludes the access mode. Match composite flags before their
+// component bits in both conversion directions (O_SYNC includes O_DSYNC).
+var OpenOptions = []uint32{
 	O_TRUNC,
 	O_EXCL,
 	O_CREAT,
@@ -171,9 +174,9 @@ const (
 )
 
 const (
-	READDIRPLUS_INDICATOR_CONTINUE      uint8 = 1
-	READDIRPLUS_INDICATOR_PREFETCH      uint8 = 2
-	READDIRPLUS_INDICATOR_PREFETCH_SKIP uint8 = 3
+	READDIRPLUS_INDICATOR_CONTINUE       uint8 = 1
+	READDIRPLUS_INDICATOR_PREFETCH       uint8 = 2
+	READDIRPLUS_INDICATOR_PREFETCH_ABORT uint8 = 3
 )
 
 const (

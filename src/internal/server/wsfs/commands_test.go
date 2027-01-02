@@ -1,60 +1,21 @@
 package wsfs
 
 import (
+	"bytes"
 	"io/fs"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+
 	"wsfs-core/internal/server/config"
 	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/server/wsfs/timeval"
 	"wsfs-core/internal/share/wsfsprotocol"
+	"wsfs-core/internal/share/wsfsstdconv"
+
+	"github.com/coder/websocket"
 )
-
-func TestAppendPrefetchTargetUsesSerializedMode(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.Mkdir(filepath.Join(dir, "directory"), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(dir, "file"), nil, 0o644); err != nil {
-		t.Fatal(err)
-	}
-
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	var directory, file os.DirEntry
-	for _, entry := range entries {
-		switch entry.Name() {
-		case "directory":
-			directory = entry
-		case "file":
-			file = entry
-		}
-	}
-	if directory == nil || file == nil {
-		t.Fatal("missing test directory entries")
-	}
-	if !directory.IsDir() || file.IsDir() {
-		t.Fatal("unexpected test directory entry types")
-	}
-
-	// The directory was downgraded while serializing ROOT, so it must not
-	// receive a prefetch section even though the source DirEntry is a directory.
-	targets := appendPrefetchTarget(nil, directory, wsfsprotocol.Dirent{})
-	if len(targets) != 0 {
-		t.Fatalf("got %d targets after downgraded directory, want 0", len(targets))
-	}
-
-	// Conversely, a ROOT entry presented as a directory must be selected even
-	// when the source DirEntry itself is not marked as one.
-	targets = appendPrefetchTarget(nil, file, wsfsprotocol.Dirent{FI: wsfsprotocol.FileInfo{Mode: uint32(os.ModeDir)}})
-	if len(targets) != 1 || targets[0].Name() != "file" {
-		t.Fatalf("got targets %#v, want file", targets)
-	}
-}
 
 func TestOutsideSymlinkSharingStoragePrefixIsFlattened(t *testing.T) {
 	root := t.TempDir()
@@ -233,5 +194,78 @@ func TestWriteStreamDataAfterEnd(t *testing.T) {
 	stream.run(fd, 0)
 	if _, ok := s.loadWriteStream(mark); ok {
 		t.Fatal("mark retained after stream exit")
+	}
+}
+
+func TestDecodeOpenFlags(t *testing.T) {
+	for _, tc := range []struct {
+		flags uint32
+		want  int
+		code  uint8
+	}{
+		{wsfsprotocol.O_RDONLY, os.O_RDONLY, wsfsprotocol.ErrorOK},
+		{wsfsprotocol.O_RDWR | wsfsprotocol.O_SYNC, os.O_RDWR | os.O_SYNC, wsfsprotocol.ErrorOK},
+		{wsfsprotocol.O_ACCMODE, 0, wsfsprotocol.ErrorInvalid},
+		{wsfsprotocol.O_DSYNC, 0, wsfsprotocol.ErrorNotSupport},
+		{wsfsprotocol.O_SYNC &^ wsfsprotocol.O_DSYNC, 0, wsfsprotocol.ErrorInvalid},
+		{1 << 31, 0, wsfsprotocol.ErrorInvalid},
+	} {
+		if got, code := decodeOpenFlags(tc.flags, wsfsstdconv.OpenFlagToStd); got != tc.want || code != tc.code {
+			t.Errorf("flags %#x: got (%#x, %d), want (%#x, %d)", tc.flags, got, code, tc.want, tc.code)
+		}
+	}
+}
+
+func openTestFile(t *testing.T, s *session, conn *websocket.Conn) uint32 {
+	t.Helper()
+	s.cmdOpen(1, wsfsprotocol.CmdOpenStruct{Path: "/range", OFlag: wsfsprotocol.O_RDWR | wsfsprotocol.O_CREAT, FMode: 0o644})
+	code, payload := readTestResponse(t, conn, 1)
+	if code != wsfsprotocol.ErrorOK {
+		t.Fatalf("open: code %d", code)
+	}
+	var rsp wsfsprotocol.RspOpen
+	if err := wsfsprotocol.ReadRspOpenFromReader(&rsp, bytes.NewReader(payload)); err != nil {
+		t.Fatal(err)
+	}
+	return rsp.FD
+}
+
+const overMaxInt64 = uint64(math.MaxInt64) + 1
+
+func TestSignedInt64RangeChecks(t *testing.T) {
+	s, conn := newConnectedTestSession(t)
+	fd := openTestFile(t, s, conn)
+	fi := wsfsprotocol.FileInfo{Size: overMaxInt64}
+	for _, tc := range []struct {
+		name string
+		run  func()
+	}{
+		{"read offset", func() { s.cmdReadAt(2, wsfsprotocol.CmdReadAtStruct{FD: fd, Offset: overMaxInt64, Size: 1}) }},
+		{"write offset", func() {
+			s.cmdWriteAt(2, wsfsprotocol.CmdWriteAtStruct{FD: fd, Offset: overMaxInt64, Data: []byte("x")})
+		}},
+		{"truncate size", func() {
+			s.cmdSetAttr(2, wsfsprotocol.CmdSetAttrStruct{Path: "/range", Flag: wsfsprotocol.SETATTR_SIZE, FI: fi})
+		}},
+		{"truncate by fd size", func() {
+			s.cmdSetAttrByFD(2, wsfsprotocol.CmdSetAttrByFDStruct{FD: fd, Flag: wsfsprotocol.SETATTR_SIZE, FI: fi})
+		}},
+		{"stream offset", func() {
+			s.cmdWriteStreamOpen(2, wsfsprotocol.CmdWriteStreamOpenStruct{FD: fd, Offset: overMaxInt64, Data: []byte("x")}, nil)
+		}},
+		{"stream offset with pooled buffer", func() {
+			buf := s.acquireFastBuffer()
+			s.cmdWriteStreamOpen(2, wsfsprotocol.CmdWriteStreamOpenStruct{FD: fd, Offset: overMaxInt64, Data: buf[:1]}, buf)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.run()
+			if code, _ := readTestResponse(t, conn, 2); code != wsfsprotocol.ErrorInvalid {
+				t.Fatalf("got code %d, want ErrorInvalid", code)
+			}
+			if len(s.fastBuffers) != cap(s.fastBuffers) {
+				t.Error("fast buffer not released")
+			}
+		})
 	}
 }

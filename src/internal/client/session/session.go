@@ -75,9 +75,7 @@ type Session struct {
 	writeLock sync.Mutex
 
 	connCtx       context.Context
-	connCtxCancel context.CancelFunc
-	connErr       error
-	connErrLock   sync.Mutex
+	connCtxCancel context.CancelCauseFunc
 
 	// A mark remains locked from request creation until its final response has
 	// been handed to its owner. Normal requests use the fixed responses channel
@@ -211,7 +209,8 @@ func (s *Session) Wait() error {
 func (s *Session) takeConn(conn *websocket.Conn) {
 	conn.SetReadLimit(int64(maxFrameSize))
 	connDone := make(chan struct{})
-	connCtx, connCtxCancel := context.WithCancel(context.Background())
+	// The first failure wins, even when read, write and close fail concurrently.
+	connCtx, connCtxCancel := context.WithCancelCause(context.Background())
 	s.writeLock.Lock()
 	s.conn = conn
 	s.connDone = connDone
@@ -224,7 +223,7 @@ func (s *Session) takeConn(conn *websocket.Conn) {
 	}
 }
 
-func (s *Session) pingLoop(conn *websocket.Conn, ctx context.Context, connCancel context.CancelFunc) {
+func (s *Session) pingLoop(conn *websocket.Conn, ctx context.Context, connCancel context.CancelCauseFunc) {
 	ticker := time.NewTicker(s.pingInterval)
 	defer ticker.Stop()
 
@@ -242,11 +241,8 @@ func (s *Session) pingLoop(conn *websocket.Conn, ctx context.Context, connCancel
 			continue
 		}
 
-		if s.connErrLock.TryLock() {
-			s.connErr = err
-		}
+		connCancel(err)
 		_ = conn.CloseNow()
-		connCancel()
 		return
 	}
 }
@@ -276,10 +272,7 @@ func (s *Session) Close() error {
 			}
 
 			if err := conn.Close(websocket.StatusNormalClosure, ""); err != nil {
-				if s.connErrLock.TryLock() {
-					s.connErr = err
-				}
-				s.connCtxCancel()
+				s.connCtxCancel(err)
 			}
 			return s.Wait()
 		}
@@ -297,7 +290,7 @@ func (s *Session) stopConn(connDone chan struct{}) {
 	}
 	s.lifecycleLock.Unlock()
 
-	s.connCtxCancel()
+	connErr := context.Cause(s.connCtx)
 
 	s.writeLock.Lock()
 	conn := s.conn
@@ -308,19 +301,18 @@ func (s *Session) stopConn(connDone chan struct{}) {
 		_ = conn.CloseNow()
 	}
 
-	if cs := websocket.CloseStatus(s.connErr); cs != -1 {
+	if cs := websocket.CloseStatus(connErr); cs != -1 {
 		log.Info().Int("CloseStatus", int(cs)).Msg("Disconnected")
 	} else {
-		log.Error().Err(s.connErr).Msg("Failed to read/write message")
+		log.Error().Err(connErr).Msg("Failed to read/write message")
 	}
-	s.connErrLock.Unlock()
 
 	if gracefulClose {
 		s.failPending(connDone)
-		if websocket.CloseStatus(s.connErr) == websocket.StatusNormalClosure || websocket.CloseStatus(s.connErr) == websocket.StatusGoingAway {
+		if websocket.CloseStatus(connErr) == websocket.StatusNormalClosure || websocket.CloseStatus(connErr) == websocket.StatusGoingAway {
 			s.exit(nil)
 		} else {
-			s.exit(s.connErr)
+			s.exit(connErr)
 		}
 		return
 	}
@@ -469,13 +461,10 @@ func (s *Session) requireWriteLocked(expected <-chan struct{}) (<-chan struct{},
 	connDone := s.connDone
 	writer, err := conn.Writer(context.Background(), websocket.MessageBinary)
 	if err != nil {
-		if s.connErrLock.TryLock() {
-			s.connErr = err
-		}
+		s.connCtxCancel(err)
 		s.conn = nil
 		s.connDone = nil
 		_ = conn.CloseNow()
-		s.connCtxCancel()
 		s.writeLock.Unlock()
 		return nil, false
 	}
@@ -491,16 +480,13 @@ func (s *Session) writeDone(err error) {
 	}
 	s.writeBuf = s.writeBuf[:0]
 	if err != nil {
-		if s.connErrLock.TryLock() {
-			s.connErr = err
-		}
+		s.connCtxCancel(err)
 		conn := s.conn
 		s.conn = nil
 		s.connDone = nil
 		if conn != nil {
 			_ = conn.CloseNow()
 		}
-		s.connCtxCancel()
 	}
 	s.writeLock.Unlock()
 }
@@ -539,9 +525,7 @@ func (s *Session) readLoop(conn *websocket.Conn, connDone chan struct{}) {
 	defer func() {
 		if err := util.RecoverValue(recover()); err != nil {
 			log.Error().Err(err).Msg("Read loop panic")
-			if s.connErrLock.TryLock() {
-				s.connErr = err
-			}
+			s.connCtxCancel(err)
 		}
 		s.stopConn(connDone)
 	}()
@@ -550,9 +534,7 @@ func (s *Session) readLoop(conn *websocket.Conn, connDone chan struct{}) {
 		msgType, reader, err := conn.Reader(context.Background())
 
 		if err != nil {
-			if s.connErrLock.TryLock() {
-				s.connErr = err
-			}
+			s.connCtxCancel(err)
 			return
 		}
 		if msgType != websocket.MessageBinary {
@@ -563,9 +545,7 @@ func (s *Session) readLoop(conn *websocket.Conn, connDone chan struct{}) {
 		_, err = io.ReadFull(reader, header[:])
 		if err != nil {
 			log.Error().Err(err).Msg("Failed to read message")
-			if s.connErrLock.TryLock() {
-				s.connErr = err
-			}
+			s.connCtxCancel(err)
 			return
 		}
 
@@ -573,9 +553,7 @@ func (s *Session) readLoop(conn *websocket.Conn, connDone chan struct{}) {
 			// A server push on a channel, not a command response. Only the
 			// reliable response channel exists today.
 			if _, err := io.Copy(io.Discard, reader); err != nil {
-				if s.connErrLock.TryLock() {
-					s.connErr = err
-				}
+				s.connCtxCancel(err)
 				return
 			}
 			s.notifiedSinceTick.Store(true)
@@ -586,9 +564,7 @@ func (s *Session) readLoop(conn *websocket.Conn, connDone chan struct{}) {
 		clientMark := header[0]
 		if handled, readErr := s.readDirectResponse(clientMark, header[1], reader); handled {
 			if readErr != nil {
-				if s.connErrLock.TryLock() {
-					s.connErr = readErr
-				}
+				s.connCtxCancel(readErr)
 				return
 			}
 			continue
@@ -600,9 +576,7 @@ func (s *Session) readLoop(conn *websocket.Conn, connDone chan struct{}) {
 		_, err = io.Copy(buf, reader)
 		if err != nil {
 			bufPool.Put(buf)
-			if s.connErrLock.TryLock() {
-				s.connErr = err
-			}
+			s.connCtxCancel(err)
 			return
 		}
 		s.responses[clientMark] <- buf

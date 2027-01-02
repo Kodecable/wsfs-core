@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -40,6 +41,53 @@ var (
 func putBuf(buf *util.Buffer) {
 	buf.Reset()
 	bufPool.Put(buf)
+}
+
+func decodeOpenFlags(flags uint32, platform map[uint32]int) (int, uint8) {
+	out, ok := platform[flags&wsfsprotocol.O_ACCMODE]
+	if !ok {
+		return 0, wsfsprotocol.ErrorInvalid
+	}
+	rest := flags &^ wsfsprotocol.O_ACCMODE
+	for _, option := range wsfsprotocol.OpenOptions {
+		if rest&option != option {
+			continue
+		}
+		bits, ok := platform[option]
+		if !ok {
+			return 0, wsfsprotocol.ErrorNotSupport
+		}
+		out |= bits
+		rest &^= option
+	}
+	if rest != 0 {
+		return 0, wsfsprotocol.ErrorInvalid
+	}
+	return out, wsfsprotocol.ErrorOK
+}
+
+func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStruct) {
+	if !util.IsAbsPathValid(req.Path) {
+		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
+		return
+	}
+	apath := s.storage.Path + req.Path
+	raw, err := os.Readlink(apath)
+	if err != nil {
+		s.writeRspError(clientMark, wsfsprotocol.ErrorType, "syscall error")
+		return
+	}
+
+	target, code := s.readlinkTarget(apath, raw)
+	if code != wsfsprotocol.ErrorOK {
+		s.writeReadlinkError(clientMark, code)
+		return
+	}
+
+	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
+		err = wsfsprotocol.RspReadLink{TargetPath: target}.WriteAsWSMsg(s.writer, &s.writeBuf)
+		s.writeDone(err)
+	}
 }
 
 // isSymlinkTargetValid reports whether a symlink target is acceptable. An
@@ -116,7 +164,8 @@ func makeWSFSFileInfo(fi fs.FileInfo, times timeval.Times, owner wsfsprotocol.Fi
 // readlinkTarget resolves a readlink(2) result of the link at apath to an
 // absolute host path and converts it into a target relative to the storage
 // root. It reports ErrorInvalid for a link that names the storage root itself
-// and ErrorType for a target outside the storage.
+// and ErrorType for a target outside the storage. Only the returned path
+// must fit in the response frame.
 func (s *session) readlinkTarget(apath, target string) (string, uint8) {
 	if target != "" && target[0] != '/' {
 		base := filepath.Dir(apath)
@@ -146,7 +195,11 @@ func (s *session) readlinkTarget(apath, target string) (string, uint8) {
 	if !s.storage.Contains(target) {
 		return "", wsfsprotocol.ErrorType
 	}
-	return strings.TrimPrefix(target, s.storage.Path), wsfsprotocol.ErrorOK
+	target = strings.TrimPrefix(target, s.storage.Path)
+	if len(target) > wsfsprotocol.MaxReadlinkTargetLength {
+		return "", wsfsprotocol.ErrorTooLong
+	}
+	return target, wsfsprotocol.ErrorOK
 }
 
 // writeReadlinkError reports why a link target cannot be served.
@@ -154,6 +207,8 @@ func (s *session) writeReadlinkError(clientMark uint8, code uint8) {
 	desc := "syscall error"
 	if code == wsfsprotocol.ErrorInvalid {
 		desc = "link to the storage root"
+	} else if code == wsfsprotocol.ErrorTooLong {
+		desc = "link target too long"
 	}
 	s.writeRspError(clientMark, code, desc)
 }
@@ -309,243 +364,6 @@ BAD:
 	s.writeRspError(clientMark, wsfsErrCode(err), "syscall error")
 }
 
-func (s *session) lookupDirentSafe(dirBase string, entry fs.DirEntry) wsfsprotocol.Dirent {
-	wdirent, err := s.lookupDirent(dirBase, entry)
-	if err != nil {
-		return wsfsprotocol.Dirent{
-			Name: entry.Name(),
-			FI: wsfsprotocol.FileInfo{
-				Mode:  uint32(os.ModeIrregular),
-				Flags: wsfsprotocol.OWNER_NN,
-				NLink: 1,
-			},
-		}
-	}
-	return wdirent
-}
-
-func (s *session) writeDirentChunk(rsp *util.Buffer, clientMark uint8, wdirent wsfsprotocol.Dirent) error {
-	requiredSize := 1 + wsfsprotocol.GetDirentRequiredSize(wdirent)
-	if rsp.Written()+requiredSize > MaxMsgSize {
-		s.write(rsp.Done())
-		rsp.Write([]byte{clientMark, wsfsprotocol.ErrorPartialResponse})
-	}
-	rsp.Write([]byte{wsfsprotocol.READDIRPLUS_INDICATOR_CONTINUE})
-	return wdirent.WriteToBuffer(rsp)
-}
-
-func (s *session) writePrefetchIndicator(rsp *util.Buffer, clientMark uint8, indicator uint8) {
-	requiredSize := 1
-	if rsp.Written()+requiredSize > MaxMsgSize {
-		s.write(rsp.Done())
-		rsp.Write([]byte{clientMark, wsfsprotocol.ErrorPartialResponse})
-	}
-	rsp.Write([]byte{indicator})
-}
-
-type prefetchDirState struct {
-	absPath string
-	file    *os.File
-	pending []fs.DirEntry
-	count   int
-}
-
-func (s *session) preparePrefetchDir(dirBase string, entry fs.DirEntry) (*prefetchDirState, error) {
-	childAbsPath := dirBase + entry.Name() + "/"
-	cf, err := os.Open(childAbsPath)
-	if err != nil {
-		return nil, err
-	}
-
-	entries, readErr := cf.ReadDir(16)
-	if readErr != nil && !errors.Is(readErr, io.EOF) {
-		cf.Close()
-		return nil, readErr
-	}
-	return &prefetchDirState{
-		absPath: childAbsPath,
-		file:    cf,
-		pending: entries,
-		count:   0,
-	}, nil
-}
-
-// appendPrefetchTarget keeps the prefetch sequence identical to the ROOT
-// sequence visible to the client.  fs.DirEntry.IsDir may disagree with the
-// serialized mode when metadata lookup fails or a symlink is resolved.
-func appendPrefetchTarget(targets []fs.DirEntry, entry fs.DirEntry, dirent wsfsprotocol.Dirent) []fs.DirEntry {
-	if dirent.FI.Mode&uint32(os.ModeDir) == 0 {
-		return targets
-	}
-	return append(targets, entry)
-}
-
-func (s *session) streamPrefetchDir(rsp *util.Buffer, clientMark uint8, state *prefetchDirState) (failed bool, err error) {
-	defer state.file.Close()
-
-	for {
-		for _, entry := range state.pending {
-			state.count++
-			if state.count > maxPrefetchDirEntries {
-				return true, nil
-			}
-			if err := s.writeDirentChunk(rsp, clientMark, s.lookupDirentSafe(state.absPath, entry)); err != nil {
-				return false, err
-			}
-		}
-
-		entries, err := state.file.ReadDir(16)
-		if err != nil {
-			if errors.Is(err, io.EOF) {
-				return false, nil
-			}
-			return true, nil
-		}
-		state.pending = entries
-	}
-}
-
-const (
-	maxRootEntriesForPrefetch = 500
-	maxPrefetchDirEntries     = 1000
-	maxPrefetchDirs           = 32
-)
-
-func (s *session) cmdReadDirPlus(clientMark uint8, req wsfsprotocol.CmdReadDirPlusStruct) {
-	path := req.Path
-
-	if !util.IsAbsPathValid(path) {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
-		return
-	}
-	apath := s.storage.Path + path
-	dirBase := ensureDirBase(apath)
-
-	f, err := os.Open(apath)
-	if err != nil {
-		s.writeRspError(clientMark, wsfsErrCode(err), "open dir failed")
-		return
-	}
-	defer f.Close()
-
-	// 探测根目录是否超出 prefetch 门槛；ROOT 结果始终完整返回。
-	first, err := f.ReadDir(maxRootEntriesForPrefetch + 1)
-	if err != nil && !errors.Is(err, io.EOF) {
-		s.writeRspError(clientMark, wsfsErrCode(err), "read dir failed")
-		return
-	}
-	disablePrefetch := len(first) > maxRootEntriesForPrefetch
-
-	// 发送第一批 ROOT 条目
-	rsp := bufPool.Get().(*util.Buffer)
-	rsp.Write([]byte{clientMark, wsfsprotocol.ErrorPartialResponse})
-	prefetchTargets := make([]fs.DirEntry, 0, len(first))
-	for _, entry := range first {
-		dirent := s.lookupDirentSafe(dirBase, entry)
-		if err := s.writeDirentChunk(rsp, clientMark, dirent); err != nil {
-			putBuf(rsp)
-			s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "encode directory entry failed")
-			return
-		}
-		if !disablePrefetch {
-			prefetchTargets = appendPrefetchTarget(prefetchTargets, entry, dirent)
-		}
-	}
-
-	// 继续读剩余 ROOT 条目
-	for {
-		more, err := f.ReadDir(16)
-		for _, entry := range more {
-			if err := s.writeDirentChunk(rsp, clientMark, s.lookupDirentSafe(dirBase, entry)); err != nil {
-				putBuf(rsp)
-				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "encode directory entry failed")
-				return
-			}
-		}
-		if err != nil && !errors.Is(err, io.EOF) {
-			putBuf(rsp)
-			s.writeRspError(clientMark, wsfsErrCode(err), "read dir failed")
-			return
-		}
-		if errors.Is(err, io.EOF) || len(more) == 0 {
-			break
-		}
-	}
-
-	// 结束 ROOT 段
-	if disablePrefetch {
-		rsp.Bytes[1] = wsfsprotocol.ErrorOK
-		s.write(rsp.Done())
-		putBuf(rsp)
-		return
-	}
-	s.write(rsp.Done())
-	putBuf(rsp)
-
-	// Prefetch child directories.
-	//
-	// Response framing semantics:
-	// - ROOT entries are streamed first as CONTINUE records.
-	// - PREFETCH starts a new child-directory prefetch section for the next
-	//   directory entry from the ROOT result, in ROOT order.
-	// - PREFETCH_SKIP means the current prefetch section is invalid and must be
-	//   discarded; the next prefetch section starts immediately for the next
-	//   directory entry from the ROOT result, again in ROOT order.
-	// - PREFETCH and PREFETCH_SKIP are pure section markers. They do not carry a
-	//   directory name or an implicit first dirent.
-	// - An empty directory is represented naturally: PREFETCH begins its section,
-	//   then the next indicator arrives without any CONTINUE records in between.
-	prefetchCount := 0
-	for targetIdx := 0; targetIdx < len(prefetchTargets) && prefetchCount < maxPrefetchDirs; {
-		state, err := s.preparePrefetchDir(dirBase, prefetchTargets[targetIdx])
-		prefetchCount++
-		if err != nil {
-			s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "read prefetch dir failed")
-			return
-		}
-
-		rsp := bufPool.Get().(*util.Buffer)
-		rsp.Write([]byte{clientMark, wsfsprotocol.ErrorPartialResponse})
-		s.writePrefetchIndicator(rsp, clientMark, wsfsprotocol.READDIRPLUS_INDICATOR_PREFETCH)
-
-		for {
-			failed, streamErr := s.streamPrefetchDir(rsp, clientMark, state)
-			if streamErr != nil {
-				putBuf(rsp)
-				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "encode directory entry failed")
-				return
-			}
-			if !failed {
-				s.write(rsp.Done())
-				putBuf(rsp)
-				targetIdx++
-				break
-			}
-
-			targetIdx++
-			if targetIdx >= len(prefetchTargets) || prefetchCount >= maxPrefetchDirs {
-				putBuf(rsp)
-				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "read prefetch dir failed")
-				return
-			}
-
-			nextState, err := s.preparePrefetchDir(dirBase, prefetchTargets[targetIdx])
-			prefetchCount++
-			if err != nil {
-				putBuf(rsp)
-				s.writeRspError(clientMark, wsfsprotocol.ErrorIO, "read prefetch dir failed")
-				return
-			}
-
-			s.writePrefetchIndicator(rsp, clientMark, wsfsprotocol.READDIRPLUS_INDICATOR_PREFETCH_SKIP)
-			state = nextState
-		}
-	}
-
-	// 最终 ErrorOK
-	s.writeRspOK(clientMark)
-}
-
 func (s *session) cmdWriteStreamOpen(clientMark uint8, req wsfsprotocol.CmdWriteStreamOpenStruct, dataBuf []byte) {
 	rsfd, ok := s.loadFD(req.FD)
 	if !ok {
@@ -553,6 +371,13 @@ func (s *session) cmdWriteStreamOpen(clientMark uint8, req wsfsprotocol.CmdWrite
 			s.releaseFastBuffer(dataBuf)
 		}
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
+		return
+	}
+	if req.Offset > math.MaxInt64 {
+		if dataBuf != nil {
+			s.releaseFastBuffer(dataBuf)
+		}
+		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "offset out of range")
 		return
 	}
 

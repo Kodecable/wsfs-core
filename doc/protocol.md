@@ -377,7 +377,7 @@ The response code is one of:
 | `ErrorInvalidFD` | 10 | `EBADF` / `EBADFD` |
 | `ErrorType` | 11 | `ENOTDIR` |
 | `ErrorIO` | 12 | `EIO` |
-| `ErrorNotSupport` | 13 | `ENOTSUP` |
+| `ErrorNotSupport` | 13 | `ENOTSUP` / `ENOSYS` |
 | `ErrorAccessRestricted` | 14 | `EACCES` / `EPERM` / `EROFS` |
 | `ErrorTooLong` | 15 | `ENAMETOOLONG` |
 | `ErrorStateBlocked` | 16 | blocked by server state |
@@ -434,7 +434,9 @@ concatenated across messages.
 ### CmdReadLink (5)
 
 Request: `Path path`
-Response: `string target`, relative to the storage root.
+Response: `string target`, relative to the storage root. The returned target
+must fit in one response frame after the two-byte header and two-byte string
+length prefix, or the server returns `ErrorTooLong`.
 
 ### CmdWrite (6)
 
@@ -660,21 +662,24 @@ is a sequence of records: an indicator byte followed by the record body.
 | --- | --- | --- |
 | 1 | `READDIRPLUS_INDICATOR_CONTINUE` | one `Dirent` |
 | 2 | `READDIRPLUS_INDICATOR_PREFETCH` | none |
-| 3 | `READDIRPLUS_INDICATOR_PREFETCH_SKIP` | none |
+| 3 | `READDIRPLUS_INDICATOR_PREFETCH_ABORT` | none |
 
-- The first section (ROOT) lists the requested directory as `CONTINUE`
-  records.
-- A `PREFETCH` marker starts the prefetch section of the next directory entry
-  from the ROOT result, in ROOT order. The entries of that directory follow as
-  `CONTINUE` records.
-- `PREFETCH_SKIP` abandons the current prefetch section and starts the next
-  one. It follows the same ordering rule.
-- An empty directory is a `PREFETCH` marker immediately followed by the next
-  marker.
-- Prefetch sections are optional. A client must accept a response that only
-  contains the ROOT section, and must not require prefetches for correctness.
-- A `Dirent` whose mode is not a directory is never the start of a prefetch
-  section.
+The ROOT section lists the requested directory as `CONTINUE` records. The
+first `PREFETCH` or `PREFETCH_ABORT` ends ROOT. A response may contain only
+ROOT. Section boundaries are independent of frame boundaries.
+
+- `PREFETCH` commits any active section and starts the next directory in
+  ROOT order, skipping non-directory entries. `CONTINUE` adds a child.
+- `PREFETCH_ABORT` discards the active section without consuming another
+  directory. Ignore subsequent `CONTINUE` records and repeated aborts until
+  the next `PREFETCH` or the end of the response.
+- A final `ErrorOK` commits any active section. A committed section with no
+  entries represents an empty directory. Aborted and unvisited directories
+  remain uncached. An interrupted response discards the active section.
+
+Prefetch is optional. A failed prefetch does not invalidate ROOT or any
+previously committed section. The server can continue with another
+`PREFETCH` and ends a successful ROOT listing with `ErrorOK`.
 
 ## 13. Scheduling and splitting
 
@@ -745,6 +750,8 @@ features and no backward compatibility between drafts.
 
 ## Appendix: changes in draft.12
 
+- `CmdReadDirPlus` indicator 3 now aborts a prefetch without advancing to
+  another directory. A separate `PREFETCH` starts the next directory.
 - `FileLockInfo` no longer carries `Whence`. All record lock offsets are
   absolute. This changes both lock requests and the `CmdGetFileLock` result.
 - The subprotocol string changed from `WSFS/draft.11` to `WSFS.draft.12`.

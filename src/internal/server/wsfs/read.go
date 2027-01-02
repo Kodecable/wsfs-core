@@ -2,6 +2,7 @@ package wsfs
 
 import (
 	"io"
+	"math"
 
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/util"
@@ -28,6 +29,10 @@ func (s *session) readFile(mark uint8, fd uint32, off, size uint64, positioned b
 	h, ok := s.loadFD(fd)
 	if !ok {
 		s.writeRspError(mark, wsfsprotocol.ErrorInvalidFD, "bad fd")
+		return
+	}
+	if positioned && off > math.MaxInt64 {
+		s.writeRspError(mark, wsfsprotocol.ErrorInvalid, "offset out of range")
 		return
 	}
 	s.sendRead(mark, off, size, h.readLimit(), func(p []byte, off uint64) (int, error) {

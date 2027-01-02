@@ -22,6 +22,7 @@ func TestWsfsErrCodeKeepsErrno(t *testing.T) {
 		{syscall.ENOTDIR, wsfsprotocol.ErrorType},
 		{syscall.ELOOP, wsfsprotocol.ErrorLoop},
 		{syscall.ENOSPC, wsfsprotocol.ErrorNoSpace},
+		{syscall.ENOSYS, wsfsprotocol.ErrorNotSupport},
 		{&fs.PathError{Op: "stat", Path: "/x", Err: syscall.ENAMETOOLONG}, wsfsprotocol.ErrorTooLong},
 	}
 	for _, tc := range cases {

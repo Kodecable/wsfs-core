@@ -5,6 +5,7 @@ package wsfs
 import (
 	"errors"
 	"io/fs"
+	"math"
 	"os"
 	"strings"
 	"syscall"
@@ -37,30 +38,10 @@ func (s *session) cmdOpen(clientMark uint8, req wsfsprotocol.CmdOpenStruct) {
 		return
 	}
 
-	oflag := 0
-	switch req.OFlag & wsfsprotocol.O_ACCMODE {
-	case wsfsprotocol.O_RDONLY:
-		oflag |= wsfsstdconv.OpenFlagToStd[wsfsprotocol.O_RDONLY]
-	case wsfsprotocol.O_WRONLY:
-		oflag |= wsfsstdconv.OpenFlagToStd[wsfsprotocol.O_WRONLY]
-	case wsfsprotocol.O_RDWR:
-		oflag |= wsfsstdconv.OpenFlagToStd[wsfsprotocol.O_RDWR]
-	default:
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad open access mode")
+	oflag, code := decodeOpenFlags(req.OFlag, wsfsstdconv.OpenFlagToStd)
+	if code != wsfsprotocol.ErrorOK {
+		s.writeRspError(clientMark, code, "invalid or unsupported open flags")
 		return
-	}
-	for _, proctocolFlag := range wsfsprotocol.OpenFlags {
-		if proctocolFlag&wsfsprotocol.O_ACCMODE != 0 {
-			continue
-		}
-		if req.OFlag&proctocolFlag != 0 {
-			unixFlag, ok := wsfsstdconv.OpenFlagToStd[proctocolFlag]
-			if !ok {
-				s.writeRspError(clientMark, wsfsprotocol.ErrorNotSupport, "not supported open flag")
-				return
-			}
-			oflag |= unixFlag
-		}
 	}
 
 	sfd, err := openSFD(s.storage.Path+req.Path, oflag, fs.FileMode(req.FMode))
@@ -96,30 +77,6 @@ func (h *fileHandle) read(p []byte, off uint64, positioned bool) (int, error) {
 		return f.ReadAt(p, int64(off))
 	}
 	return f.Read(p)
-}
-
-func (s *session) cmdReadLink(clientMark uint8, req wsfsprotocol.CmdReadLinkStruct) {
-	if !util.IsAbsPathValid(req.Path) {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "bad path")
-		return
-	}
-	apath := s.storage.Path + req.Path
-	raw, err := os.Readlink(apath)
-	if err != nil {
-		s.writeRspError(clientMark, wsfsprotocol.ErrorType, "syscall error")
-		return
-	}
-
-	target, code := s.readlinkTarget(apath, raw)
-	if code != wsfsprotocol.ErrorOK {
-		s.writeReadlinkError(clientMark, code)
-		return
-	}
-
-	if s.beginRsp(clientMark, wsfsprotocol.ErrorOK) {
-		err = wsfsprotocol.RspReadLink{TargetPath: target}.WriteAsWSMsg(s.writer, &s.writeBuf)
-		s.writeDone(err)
-	}
 }
 
 func (s *session) cmdSeek(clientMark uint8, req wsfsprotocol.CmdSeekStruct) {
@@ -178,6 +135,10 @@ func (s *session) cmdSetAttr(clientMark uint8, req wsfsprotocol.CmdSetAttrStruct
 		return
 	}
 	if req.Flag&wsfsprotocol.SETATTR_SIZE != 0 {
+		if req.FI.Size > math.MaxInt64 {
+			s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "size out of range")
+			return
+		}
 		if err := os.Truncate(apath, int64(req.FI.Size)); err != nil {
 			s.writeRspError(clientMark, osErrCode(err), "syscall error")
 			return
@@ -287,6 +248,10 @@ func (s *session) cmdWriteAt(clientMark uint8, req wsfsprotocol.CmdWriteAtStruct
 		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalidFD, "bad fd")
 		return
 	}
+	if req.Offset > math.MaxInt64 {
+		s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "offset out of range")
+		return
+	}
 	count, err := (*os.File)(rsfd.fd).WriteAt(req.Data, int64(req.Offset))
 	if err != nil {
 		s.writeRspError(clientMark, osErrCode(err), "syscall error")
@@ -360,6 +325,10 @@ func (s *session) cmdSetAttrByFD(clientMark uint8, req wsfsprotocol.CmdSetAttrBy
 		return
 	}
 	if req.Flag&wsfsprotocol.SETATTR_SIZE != 0 {
+		if req.FI.Size > math.MaxInt64 {
+			s.writeRspError(clientMark, wsfsprotocol.ErrorInvalid, "size out of range")
+			return
+		}
 		if err := (*os.File)(rsfd.fd).Truncate(int64(req.FI.Size)); err != nil {
 			s.writeRspError(clientMark, osErrCode(err), "syscall error")
 			return

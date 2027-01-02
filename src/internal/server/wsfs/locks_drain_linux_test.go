@@ -3,12 +3,8 @@
 package wsfs
 
 import (
-	"context"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"testing"
@@ -16,12 +12,9 @@ import (
 	"time"
 
 	"wsfs-core/internal/server/config"
-	"wsfs-core/internal/server/storage"
 	"wsfs-core/internal/server/wsfs/ofdlock"
 	"wsfs-core/internal/share/wsfsprotocol"
 	"wsfs-core/internal/util"
-
-	"github.com/coder/websocket"
 )
 
 func flockInfo(typ uint8) wsfsprotocol.FileLockInfo {
@@ -109,54 +102,8 @@ func assertOFDLockConflict(t *testing.T, path string, wantConflict bool) {
 	}
 }
 
-func waitDone(t *testing.T, ch <-chan struct{}, timeout time.Duration, desc string) {
-	t.Helper()
-	select {
-	case <-ch:
-	case <-time.After(timeout):
-		t.Fatalf("timed out waiting for %s", desc)
-	}
-}
-
-func resumeLockSession(t *testing.T, s *session) *websocket.Conn {
-	t.Helper()
-	// Release the pre-lock so the WebSocket resume handshake can attach.
-	s.Lock.Unlock()
-
-	h := NewHandler(nil, util.FsIds{}, FeatureOptions{}, s.registry)
-	user := &storage.User{Name: s.Username, Storage: s.storage, MaxSessions: 1}
-	served := make(chan struct{})
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		h.ServeHTTP(w, req, user)
-		close(served)
-	}))
-	t.Cleanup(srv.Close)
-
-	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http")
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	conn, _, err := websocket.Dial(ctx, wsURL, &websocket.DialOptions{
-		HTTPHeader:   http.Header{"X-Wsfs-Resume": []string{s.Id}},
-		Subprotocols: []string{wsfsprotocol.WSSubprotocol},
-	})
-	if err != nil {
-		t.Fatalf("dial resume: %v", err)
-	}
-	waitDone(t, served, 2*time.Second, "server takeConn")
-
-	return conn
-}
-
-func hibernateLockSession(t *testing.T, s *session, conn *websocket.Conn) {
-	t.Helper()
-	// Ungraceful disconnect triggers hibernation rather than destruction.
-	_ = conn.CloseNow()
-	// Reclaim the session lock for destroySession.
-	waitUntil(t, 2*time.Second, s.Lock.TryLock, "session hibernation")
-}
-
 func TestLockResultDuringResume(t *testing.T) {
-	s := lockTestSession(t)
+	s := newTestSession(t)
 	path := createLockTestFile(t)
 	_, holder := openSessionFD(t, s, path)
 	fd, _ := openSessionFD(t, s, path)
@@ -173,14 +120,14 @@ func TestLockResultDuringResume(t *testing.T) {
 	if err := setFlock(holder, wsfsprotocol.FILELOCK_UNLOCK, false); err != nil {
 		t.Fatal(err)
 	}
-	conn := resumeLockSession(t, s)
-	defer hibernateLockSession(t, s, conn)
+	conn := resumeTestSession(t, s)
+	defer hibernateTestSession(t, s, conn)
 	waitUntil(t, 2*time.Second, func() bool { return s.reliable.count() == 1 }, "lock result during resume")
 	checkLockResults(t, s, [2]uint8{1, wsfsprotocol.ErrorOK})
 }
 
 func TestHibernatePreservesLocks(t *testing.T) {
-	s := lockTestSession(t)
+	s := newTestSession(t)
 	path := createLockTestFile(t)
 	fd, _ := openSessionFD(t, s, path)
 	s.cmdSetFileLock(1, wsfsprotocol.CmdSetFileLockStruct{
@@ -195,8 +142,8 @@ func TestHibernatePreservesLocks(t *testing.T) {
 	assertFlockConflict(t, path, true)
 	waitingFD, _ := openSessionFD(t, s, path)
 	s.cmdSetFileLockCommon(3, waitingFD, flockInfo(wsfsprotocol.FILELOCK_WRITELOCK), true)
-	conn := resumeLockSession(t, s)
-	hibernateLockSession(t, s, conn)
+	conn := resumeTestSession(t, s)
+	hibernateTestSession(t, s, conn)
 
 	assertOFDLockConflict(t, path, true)
 	assertFlockConflict(t, path, true)
@@ -211,18 +158,6 @@ func TestHibernatePreservesLocks(t *testing.T) {
 	s.registry.destroySession(s)
 	assertOFDLockConflict(t, path, false)
 	assertFlockConflict(t, path, false)
-}
-
-func lockTestSession(t *testing.T) *session {
-	t.Helper()
-	r := NewSessionRegistry(config.WSFS{Enable: true, MaxSessions: 1})
-	t.Cleanup(r.Stop)
-	_, s, err := r.newSession("alice", 1, testStorage(t), util.FsIds{}, FeatureOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { r.destroySession(s) })
-	return s
 }
 
 func checkLockResults(t *testing.T, s *session, want ...[2]uint8) {
@@ -242,12 +177,12 @@ func TestDestroySessionCancelsLockWaits(t *testing.T) {
 	for _, domain := range []string{"OFD", "flock"} {
 		for _, holder := range []string{"same", "external"} {
 			t.Run(domain+"/"+holder, func(t *testing.T) {
-				s := lockTestSession(t)
+				s := newTestSession(t)
 				r := s.registry
 				path := createLockTestFile(t)
 				h := s
 				if holder == "external" {
-					h = lockTestSession(t)
+					h = newTestSession(t)
 				}
 				holderFD, _ := openSessionFD(t, h, path)
 				info := func(i uint64) wsfsprotocol.FileLockInfo {
@@ -289,7 +224,7 @@ func TestDestroySessionCancelsLockWaits(t *testing.T) {
 
 func TestLockWaitQueueLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		path := createLockTestFile(t)
 		holder, _ := openSessionFD(t, s, path)
 		fd, _ := openSessionFD(t, s, path)
@@ -323,7 +258,7 @@ func TestLockWaitQueueLimit(t *testing.T) {
 
 func TestLargeLockWaitLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		s.lockWaitOpts.limit = 4097
 		for range 4097 {
 			if !s.queueLockWait(lockWaiter{}) {
@@ -339,7 +274,7 @@ func TestLargeLockWaitLimit(t *testing.T) {
 
 func TestLockWaitGenerations(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		path := createLockTestFile(t)
 		fd, _ := openSessionFD(t, s, path)
 		set := func(mark uint8, owner uint64, start uint64, typ uint8) {
@@ -377,7 +312,7 @@ func TestLockWaitGenerations(t *testing.T) {
 }
 
 func TestLockWaitKeepsOFDHandleAcrossUnlock(t *testing.T) {
-	s := lockTestSession(t)
+	s := newTestSession(t)
 	path := createLockTestFile(t)
 	fd, raw := openSessionFD(t, s, path)
 	set := func(mark uint8, owner uint64, typ uint8) {
@@ -405,7 +340,7 @@ func TestLockWaitKeepsOFDHandleAcrossUnlock(t *testing.T) {
 
 func TestOFDWaitAfterChmod(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		path := createLockTestFile(t)
 		fd, raw := openSessionFD(t, s, path)
 		s.cmdSetFileLockCommon(1, fd, ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 1, 0, 0), false)
@@ -438,7 +373,7 @@ func TestOFDWaitAfterChmod(t *testing.T) {
 
 func TestCloseSharedOFDWaiters(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		path := createLockTestFile(t)
 		holder, raw := openSessionFD(t, s, path)
 		first, _ := openSessionFD(t, s, path)
@@ -471,7 +406,7 @@ func TestCloseSharedOFDWaiters(t *testing.T) {
 }
 
 func TestDestroyClosesReferencedOFDHandle(t *testing.T) {
-	s := lockTestSession(t)
+	s := newTestSession(t)
 	path := createLockTestFile(t)
 	fd, _ := openSessionFD(t, s, path)
 	// Owner 2 holds byte 1 while waiting for byte 0 on the same description.
@@ -485,7 +420,7 @@ func TestDestroyClosesReferencedOFDHandle(t *testing.T) {
 
 func TestCloseDuringLockWait(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		path := createLockTestFile(t)
 		other := createLockTestFile(t)
 		holder, _ := openSessionFD(t, s, path)
@@ -510,7 +445,7 @@ func TestCloseDuringLockWait(t *testing.T) {
 // the next slow scan back indefinitely.
 func TestSlowLockWaitWithContinuousArrivals(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		path := createLockTestFile(t)
 		fd, _ := openSessionFD(t, s, path)
 		set := func(mark uint8, owner uint64, start uint64, typ uint8) {
@@ -538,7 +473,7 @@ func TestSlowLockWaitWithContinuousArrivals(t *testing.T) {
 }
 
 func TestConcurrentLockWaitAdmission(t *testing.T) {
-	s := lockTestSession(t)
+	s := newTestSession(t)
 	path := createLockTestFile(t)
 	fd, raw := openSessionFD(t, s, path)
 	req := func(owner uint64) wsfsprotocol.FileLockInfo {
@@ -610,7 +545,7 @@ func TestLockWaitConfigSnapshot(t *testing.T) {
 
 func TestLockWaitStartsAtReliableLimit(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		s := lockTestSession(t)
+		s := newTestSession(t)
 		path := createLockTestFile(t)
 		holder, _ := openSessionFD(t, s, path)
 		fd, _ := openSessionFD(t, s, path)
@@ -648,7 +583,7 @@ func TestLockRetryRejectsReusedFD(t *testing.T) {
 		ofdLockInfo(wsfsprotocol.FILELOCK_WRITELOCK, 2, 0, 0),
 	} {
 		synctest.Test(t, func(t *testing.T) {
-			s := lockTestSession(t)
+			s := newTestSession(t)
 			path := createLockTestFile(t)
 			holder, _ := openSessionFD(t, s, path)
 			fd, raw := openSessionFD(t, s, path)
