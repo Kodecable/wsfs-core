@@ -120,6 +120,13 @@ func (c *Controller) Reload(target Target, tlsSettings config.TLS, apply func())
 			previousTarget.Address,
 		)
 	}
+	if target != previousTarget && sameFilesystemUnixPath(previousTarget, target) {
+		return false, fmt.Errorf(
+			"cannot reload listener to unix socket %q; path resolves to active listener %q",
+			target.Address,
+			previousTarget.Address,
+		)
+	}
 
 	nextSource := previousSource
 	ownsNextSource := false

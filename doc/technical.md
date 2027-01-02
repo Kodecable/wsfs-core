@@ -82,7 +82,9 @@ Reloading keeps established WSFS sessions and lets in-flight requests finish. TL
 
 `Network` and `Address` are compared as written, and a changed target is bound while the old socket is still open, so a change that actually listens on the same socket (e.g. `":8080"` to `"0.0.0.0:8080"`) fails with `address already in use`; if you really need the different spelling, restart instead.
 
-On Linux, `systemd_socket` takes one descriptor whose `Address` is empty or the unit's `FileDescriptorName`, and only at process start: a reload can switch to `tcp`/`unix` but not into activation or to another descriptor. For a filesystem Unix socket, WSFS-Core never removes a path it did not create: an existing socket file makes the bind fail with `address already in use` and must be removed manually. Socket files WSFS-Core created are removed on a best-effort basis at shutdown.
+On Linux, `systemd_socket` takes one descriptor whose `Address` is empty or the unit's `FileDescriptorName`, and only at process start: a reload can switch to `tcp`/`unix` but not into activation or to another descriptor.
+
+For a filesystem Unix socket, if an existing socket file is at the path (not a symlink or other file type), WSFS-Core removes it without probing whether it is active and rebinds; non-socket paths are never removed. Ensure only a single instance uses a given socket path, as starting another will replace the existing socket file. Socket files WSFS-Core created are removed on a best-effort basis at shutdown.
 
 ### WebUI
 
