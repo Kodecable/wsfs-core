@@ -48,6 +48,8 @@ upx --best --lzma -o build/output/wsfs-linux-mipslesf.upx build/output/wsfs-linu
 
 UPX can substantially reduce the executable size at the cost of slower startup and extra memory use. In one Linux amd64 test, the idle server used about 6 MiB more anonymous memory after UPX compression. The cost varies by device and build. On UBIFS or JFFS2 with compression enabled, the difference in actual flash usage may be small.
 
+You can also consider [WSFS-Core-RS](https://github.com/Kodecable/wsfs-core-rs) for Linux server builds on `amd64v3`, `amd64`, `arm64`, `arm`, or `armsf`. Cross-compiling it for other architectures is not recommended.
+
 ## Output
 
 Binaries go to `build/output/`, for example `build/output/wsfs-linux-amd64` and `build/output/wsfs-windows-amd64.exe`.

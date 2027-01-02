@@ -16,6 +16,8 @@ Download pre-built binaries from the [releases](https://github.com/Kodecable/wsf
 
 For a graphical front end for the client, see [WSFS-GUI](https://github.com/Kodecable/wsfs-gui), which bundles WSFS-Core with its releases.
 
+For a Linux-optimized Rust reimplementation of the server component (work in progress), see [WSFS-Core-RS](https://github.com/Kodecable/wsfs-core-rs).
+
 ### Running a Server
 
 ```bash
