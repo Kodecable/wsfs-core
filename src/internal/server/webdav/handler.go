@@ -26,10 +26,14 @@ var (
 	errInvalidDepth             = errors.New("webdav: invalid depth")
 	errInvalidDestination       = errors.New("webdav: invalid destination")
 	errRecursionTooDeep         = errors.New("webdav: recursion too deep")
+	errLoopDetected             = errors.New("webdav: loop detected")
+	errTooManyItems             = errors.New("webdav: too many items")
+	errInvalidXMLName           = errors.New("webdav: name cannot be represented in XML")
 )
 
 const (
-	recursionMax = 256
+	recursionMax     = 256
+	recursionMaxItem = 81920
 
 	finiteDepthError = `<?xml version="1.0" encoding="utf-8" ?>
 <D:error xmlns:D="DAV:"><D:propfind-finite-depth/></D:error>
@@ -45,6 +49,9 @@ type Handler struct {
 	contentTypeProbe           config.ContentTypeProbe
 	emitETagWeakPrefix         bool
 	errorHandler               internalerror.ErrorHandler
+	// maxRecursiveItems caps the number of items visited by a single
+	// Depth: infinity PROPFIND or COPY. Zero means unlimited.
+	maxRecursiveItems int
 }
 
 func NewHandler(c config.Webdav, errorHandler internalerror.ErrorHandler) (h *Handler, err error) {
@@ -59,6 +66,7 @@ func NewHandler(c config.Webdav, errorHandler internalerror.ErrorHandler) (h *Ha
 		contentTypeProbe:           mode,
 		emitETagWeakPrefix:         c.EmitETagWeakPrefix,
 		errorHandler:               errorHandler,
+		maxRecursiveItems:          recursionMaxItem,
 	}
 	return
 }
@@ -530,7 +538,7 @@ func (h *Handler) handleCopyMove(_ http.ResponseWriter, req *http.Request, st *s
 
 	overwrite := req.Header.Get("Overwrite") != "F"
 	if req.Method == "COPY" {
-		return h.copyOpened(f, fi, dst, overwrite, depth, 0)
+		return h.copyOpened(f, fi, dst, overwrite, depth, 0, nil, h.newWalkState(depth))
 	}
 	return h.moveFiles(src, dst, overwrite, fi != nil && fi.IsDir())
 }
@@ -593,13 +601,16 @@ func (h *Handler) handlePropfind(rsp http.ResponseWriter, req *http.Request, st 
 	rsp.Header().Set("Content-Type", "application/xml; charset=utf-8")
 	rsp.WriteHeader(http.StatusMultiStatus)
 	templates.WritePropfindBegin(rsp)
-	walkErr := walkFS(depth, st.Path, req.URL.Path, fi, func(reqPath string, info os.FileInfo, err error) error {
+	walkErr := walkFS(depth, st.Path, req.URL.Path, fi, 0, nil, h.newWalkState(depth), func(reqPath string, info os.FileInfo, err error) error {
 		if err != nil {
 			status := "HTTP/1.1 500 Internal Server Error"
 			if os.IsNotExist(err) || isNotDir(err) {
 				status = "HTTP/1.1 404 Not Found"
-			} else if os.IsPermission(err) {
+			} else if os.IsPermission(err) || errors.Is(err, errInvalidXMLName) {
 				status = "HTTP/1.1 403 Forbidden"
+			} else if errors.Is(err, errLoopDetected) {
+				status = "HTTP/1.1 508 Loop Detected"
+				log.Warn().Err(err).Str("Path", reqPath).Msg("Walk error")
 			} else {
 				log.Warn().Err(err).Str("Path", reqPath).Msg("Walk error")
 			}

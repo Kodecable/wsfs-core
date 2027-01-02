@@ -2,12 +2,14 @@ package webdav
 
 import (
 	"encoding/xml"
+	"fmt"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"wsfs-core/internal/server/webdav/templates"
 )
@@ -157,5 +159,318 @@ func TestPropfindUnreadableDirectory(t *testing.T) {
 	items := parseResponses(t, rec.Body.String())
 	if len(items) != 1 || items["/closed/"].Status != "HTTP/1.1 403 Forbidden" {
 		t.Fatal(rec.Body.String())
+	}
+}
+
+func TestPropfindRecursionLimit(t *testing.T) {
+	h, user, dir := newTestHandler(t)
+	h.allowPropfindInfDepth = true
+
+	cur := dir
+	var hrefBuilder strings.Builder
+	for i := 0; i < recursionMax; i++ {
+		cur = filepath.Join(cur, "a")
+		if err := os.Mkdir(cur, 0700); err != nil {
+			t.Fatal(err)
+		}
+		hrefBuilder.WriteString("/a")
+	}
+	// File at level recursionMax-1 should still be listed as 200 OK.
+	parentDir := filepath.Dir(cur)
+	if err := os.WriteFile(filepath.Join(parentDir, "ok.txt"), []byte("ok"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// File inside the level recursionMax directory must not be visited.
+	if err := os.WriteFile(filepath.Join(cur, "too-deep.txt"), []byte("deep"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	limitHref := hrefBuilder.String() + "/"
+	parentHref := strings.TrimSuffix(hrefBuilder.String(), "/a")
+	okFileHref := parentHref + "/ok.txt"
+	tooDeepFileHref := limitHref + "too-deep.txt"
+
+	req := httptest.NewRequest("PROPFIND", "/", nil)
+	req.Header.Set("Depth", "infinity")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 207 {
+		t.Fatalf("status = %d, want 207", rec.Code)
+	}
+	items := parseResponses(t, rec.Body.String())
+	if item, ok := items[okFileHref]; !ok || item.Status != "" {
+		t.Fatalf("want 200 OK for %q, got %+v", okFileHref, item)
+	}
+	if item, ok := items[limitHref]; !ok || item.Status != "HTTP/1.1 500 Internal Server Error" {
+		t.Fatalf("want 500 for %q, got %+v", limitHref, item)
+	}
+	if _, ok := items[tooDeepFileHref]; ok {
+		t.Fatalf("unexpected child %q beyond recursion limit", tooDeepFileHref)
+	}
+}
+
+func TestPropfindInvalidXMLNames(t *testing.T) {
+	h, user, dir := newTestHandler(t)
+	h.allowPropfindInfDepth = true
+
+	if err := os.WriteFile(filepath.Join(dir, "good.txt"), []byte("good"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	badFile := "raw-\xff"
+	if err := os.WriteFile(filepath.Join(dir, badFile), []byte("raw-bytes"), 0600); err != nil {
+		t.Skipf("filesystem does not allow non-UTF-8 filenames: %v", err)
+	}
+	badDir := "baddir-\xff"
+	if err := os.Mkdir(filepath.Join(dir, badDir), 0700); err != nil {
+		t.Skipf("filesystem does not allow non-UTF-8 dirnames: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, badDir, "inner.txt"), []byte("inner-bytes"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	ctrlFile := "ctrl-\x01"
+	if err := os.WriteFile(filepath.Join(dir, ctrlFile), []byte("ctrl-bytes"), 0600); err != nil {
+		t.Skipf("filesystem does not allow control-char filenames: %v", err)
+	}
+
+	for _, depth := range []string{"1", "infinity"} {
+		req := httptest.NewRequest("PROPFIND", "/", nil)
+		req.Header.Set("Depth", depth)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req, user)
+		if rec.Code != 207 {
+			t.Fatalf("depth %s: status = %d", depth, rec.Code)
+		}
+		body := rec.Body.String()
+		if !utf8.ValidString(body) {
+			t.Fatalf("depth %s: response is not valid UTF-8: %q", depth, body)
+		}
+		items := parseResponses(t, body)
+		if item, ok := items["/good.txt"]; !ok || item.Status != "" {
+			t.Fatalf("depth %s: good.txt = %+v", depth, item)
+		}
+		for _, want403 := range []string{"/raw-%FF", "/baddir-%FF/", "/ctrl-%01"} {
+			if item, ok := items[want403]; !ok || item.Status != "HTTP/1.1 403 Forbidden" {
+				t.Fatalf("depth %s: %q = %+v (body: %s)", depth, want403, item, body)
+			}
+		}
+		if _, ok := items["/baddir-%FF/inner.txt"]; ok {
+			t.Fatalf("depth %s: unexpectedly recursed into non-UTF-8 directory", depth)
+		}
+	}
+
+	// Direct PROPFIND on invalid-XML paths also returns 403 in multistatus.
+	for _, tc := range []struct {
+		target, depth, wantHref string
+	}{
+		{"/raw-%FF", "0", "/raw-%FF"},
+		{"/baddir-%FF/", "1", "/baddir-%FF/"},
+		{"/baddir-%FF/inner.txt", "0", "/baddir-%FF/inner.txt"},
+		{"/ctrl-%01", "0", "/ctrl-%01"},
+	} {
+		req := httptest.NewRequest("PROPFIND", tc.target, nil)
+		req.Header.Set("Depth", tc.depth)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req, user)
+		if rec.Code != 207 {
+			t.Fatalf("PROPFIND %s: status = %d", tc.target, rec.Code)
+		}
+		body := rec.Body.String()
+		if !utf8.ValidString(body) {
+			t.Fatalf("PROPFIND %s: invalid UTF-8 response", tc.target)
+		}
+		items := parseResponses(t, body)
+		if len(items) != 1 || items[tc.wantHref].Status != "HTTP/1.1 403 Forbidden" {
+			t.Fatalf("PROPFIND %s: items = %+v", tc.target, items)
+		}
+	}
+
+	// Direct GET on non-UTF-8 / control-char paths remains allowed.
+	for _, tc := range []struct {
+		target, want string
+	}{
+		{"/raw-%FF", "raw-bytes"},
+		{"/baddir-%FF/inner.txt", "inner-bytes"},
+		{"/ctrl-%01", "ctrl-bytes"},
+	} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest("GET", tc.target, nil), user)
+		if rec.Code != 200 || rec.Body.String() != tc.want {
+			t.Fatalf("GET %s: code=%d body=%q", tc.target, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPropfindSymlinkDirectoryAndLoop(t *testing.T) {
+	h, user, dir := newTestHandler(t)
+	h.allowPropfindInfDepth = true
+
+	if err := os.Mkdir(filepath.Join(dir, "target"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "target", "file.txt"), []byte("hi"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink("target", filepath.Join(dir, "link")); err != nil {
+		t.Skipf("cannot create symlink: %v", err)
+	}
+
+	// Depth: infinity follows non-cyclic directory symlinks consistently with Depth: 1.
+	req := httptest.NewRequest("PROPFIND", "/", nil)
+	req.Header.Set("Depth", "infinity")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 207 {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	items := parseResponses(t, rec.Body.String())
+	for _, wantOK := range []string{"/", "/target/", "/target/file.txt", "/link/", "/link/file.txt"} {
+		if item, ok := items[wantOK]; !ok || item.Status != "" {
+			t.Fatalf("want 200 OK for %q, got %+v", wantOK, item)
+		}
+	}
+
+	// Dual self-referencing symlink loop must not explode and reports 508 on Depth: infinity.
+	loopDir := filepath.Join(dir, "loop")
+	if err := os.Mkdir(loopDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(loopDir, "a")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(loopDir, "b")); err != nil {
+		t.Fatal(err)
+	}
+
+	req = httptest.NewRequest("PROPFIND", "/loop/", nil)
+	req.Header.Set("Depth", "infinity")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 207 {
+		t.Fatalf("loop infinity status = %d", rec.Code)
+	}
+	items = parseResponses(t, rec.Body.String())
+	if len(items) != 3 {
+		t.Fatalf("want 3 items for loop dir, got %+v", items)
+	}
+	if items["/loop/"].Status != "" {
+		t.Fatalf("want 200 OK for /loop/, got %+v", items["/loop/"])
+	}
+	for _, want508 := range []string{"/loop/a/", "/loop/b/"} {
+		if item, ok := items[want508]; !ok || item.Status != "HTTP/1.1 508 Loop Detected" {
+			t.Fatalf("want 508 for %q, got %+v", want508, item)
+		}
+	}
+
+	// Depth: 1 does not recurse into /loop/a or /loop/b, so both are 200 OK.
+	req = httptest.NewRequest("PROPFIND", "/loop/", nil)
+	req.Header.Set("Depth", "1")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 207 {
+		t.Fatalf("loop depth 1 status = %d", rec.Code)
+	}
+	items = parseResponses(t, rec.Body.String())
+	for _, wantOK := range []string{"/loop/", "/loop/a/", "/loop/b/"} {
+		if item, ok := items[wantOK]; !ok || item.Status != "" {
+			t.Fatalf("depth 1: want 200 OK for %q, got %+v", wantOK, item)
+		}
+	}
+}
+
+func TestPropfindAndCopyItemLimitAndLoop(t *testing.T) {
+	h, user, dir := newTestHandler(t)
+	h.allowPropfindInfDepth = true
+
+	// Build a small non-cyclic diamond symlink DAG (8 levels -> >256 paths, no cycles).
+	for i := 0; i <= 8; i++ {
+		if err := os.Mkdir(filepath.Join(dir, fmt.Sprintf("d%d", i)), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for i := 0; i < 8; i++ {
+		target := filepath.Join("..", fmt.Sprintf("d%d", i+1))
+		if err := os.Symlink(target, filepath.Join(dir, fmt.Sprintf("d%d", i), "a")); err != nil {
+			t.Skipf("cannot create symlink: %v", err)
+		}
+		if err := os.Symlink(target, filepath.Join(dir, fmt.Sprintf("d%d", i), "b")); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Also create a flat directory with 60 files to verify Depth: 1 is not capped by maxRecursiveItems.
+	flatDir := filepath.Join(dir, "flat")
+	if err := os.Mkdir(flatDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 60; i++ {
+		if err := os.WriteFile(filepath.Join(flatDir, fmt.Sprintf("f%02d", i)), nil, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// And a symlink loop for COPY.
+	loopDir := filepath.Join(dir, "loop")
+	if err := os.Mkdir(loopDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".", filepath.Join(loopDir, "self")); err != nil {
+		t.Fatal(err)
+	}
+
+	h.maxRecursiveItems = 50
+
+	// PROPFIND Depth: infinity on DAG stops at maxRecursiveItems with a 500 item.
+	req := httptest.NewRequest("PROPFIND", "/d0/", nil)
+	req.Header.Set("Depth", "infinity")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 207 {
+		t.Fatalf("PROPFIND DAG status = %d", rec.Code)
+	}
+	items := parseResponses(t, rec.Body.String())
+	if len(items) != 51 {
+		t.Fatalf("PROPFIND DAG items = %d, want 51 (50 OK + 1 500)", len(items))
+	}
+	errCount := 0
+	for _, item := range items {
+		if item.Status == "HTTP/1.1 500 Internal Server Error" {
+			errCount++
+		} else if item.Status != "" {
+			t.Fatalf("unexpected item status: %+v", item)
+		}
+	}
+	if errCount != 1 {
+		t.Fatalf("want 1 500 item, got %d", errCount)
+	}
+
+	// PROPFIND Depth: 1 on flat directory is not capped by maxRecursiveItems.
+	req = httptest.NewRequest("PROPFIND", "/flat/", nil)
+	req.Header.Set("Depth", "1")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 207 {
+		t.Fatalf("PROPFIND flat status = %d", rec.Code)
+	}
+	items = parseResponses(t, rec.Body.String())
+	if len(items) != 61 {
+		t.Fatalf("PROPFIND flat items = %d, want 61", len(items))
+	}
+
+	// COPY Depth: infinity on loop returns 508 Loop Detected.
+	req = httptest.NewRequest("COPY", "/loop/", nil)
+	req.Header.Set("Destination", "http://example.com/loop-copy/")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 508 {
+		t.Fatalf("COPY loop status = %d, want 508", rec.Code)
+	}
+
+	// COPY Depth: infinity on DAG hits maxRecursiveItems and returns 500.
+	req = httptest.NewRequest("COPY", "/d0/", nil)
+	req.Header.Set("Destination", "http://example.com/dag-copy/")
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, req, user)
+	if rec.Code != 500 {
+		t.Fatalf("COPY DAG status = %d, want 500", rec.Code)
 	}
 }

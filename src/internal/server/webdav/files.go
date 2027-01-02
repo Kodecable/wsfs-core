@@ -10,6 +10,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/rs/zerolog/log"
 )
@@ -106,10 +107,34 @@ func (h *Handler) moveFiles(src, dst string, overwrite, collection bool) (status
 	return http.StatusNoContent, nil
 }
 
+type walkState struct {
+	maxItems int
+	items    int
+}
+
+// newWalkState returns the per-request traversal state. The item limit only
+// applies to Depth: infinity, where the number of visited items is unbounded.
+func (h *Handler) newWalkState(depth int) *walkState {
+	state := &walkState{}
+	if depth == infiniteDepth {
+		state.maxItems = h.maxRecursiveItems
+	}
+	return state
+}
+
+func hasSameFile(ancestors []os.FileInfo, info os.FileInfo) bool {
+	for _, anc := range ancestors {
+		if os.SameFile(anc, info) {
+			return true
+		}
+	}
+	return false
+}
+
 // copyFiles copies files and/or directories from src to dst.
 //
 // See section 9.8.5 for when various HTTP status codes apply.
-func (h *Handler) copyFiles(src, dst string, overwrite bool, depth int, recursion int) (status int, err error) {
+func (h *Handler) copyFiles(src, dst string, overwrite bool, depth int, recursion int, ancestors []os.FileInfo, state *walkState) (status int, err error) {
 	f, err := os.Open(src)
 	if err != nil {
 		return pathError(err)
@@ -119,18 +144,25 @@ func (h *Handler) copyFiles(src, dst string, overwrite bool, depth int, recursio
 	if err != nil {
 		return pathError(err)
 	}
-	return h.copyOpened(f, fi, dst, overwrite, depth, recursion)
+	return h.copyOpened(f, fi, dst, overwrite, depth, recursion, ancestors, state)
 }
 
-func (h *Handler) copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite bool, depth, recursion int) (int, error) {
+func (h *Handler) copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, overwrite bool, depth, recursion int, ancestors []os.FileInfo, state *walkState) (int, error) {
 	if h.disableRecursiveOperations && srcStat.IsDir() {
 		return http.StatusForbidden, nil
+	}
+	if srcStat.IsDir() && hasSameFile(ancestors, srcStat) {
+		return http.StatusLoopDetected, errLoopDetected
 	}
 	// TODO: RFC 4918 section 9.8.3 warns that an infinite-depth COPY
 	// of /A/ into /A/B/ can recursively copy its own destination.
 	if recursion >= recursionMax {
 		return http.StatusInternalServerError, errRecursionTooDeep
 	}
+	if state.maxItems > 0 && state.items >= state.maxItems {
+		return http.StatusInternalServerError, errTooManyItems
+	}
+	state.items++
 	recursion++
 	src := srcFile.Name()
 	srcPerm := srcStat.Mode() & os.ModePerm
@@ -174,11 +206,12 @@ func (h *Handler) copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, 
 			if err != nil {
 				return http.StatusForbidden, err
 			}
+			childAncestors := append(ancestors, srcStat)
 			for _, c := range children {
 				name := c.Name()
 				s := path.Join(src, name)
 				d := path.Join(dst, name)
-				cStatus, cErr := h.copyFiles(s, d, overwrite, depth, recursion)
+				cStatus, cErr := h.copyFiles(s, d, overwrite, depth, recursion, childAncestors, state)
 				if cStatus >= 400 {
 					// TODO: MultiStatus.
 					return cStatus, cErr
@@ -212,15 +245,52 @@ func (h *Handler) copyOpened(srcFile *os.File, srcStat os.FileInfo, dst string, 
 	return http.StatusNoContent, nil
 }
 
+// isValidXMLText reports whether s can be represented losslessly as XML 1.0
+// character data (valid UTF-8 and only XML 1.0 Char code points).
+// Non-UTF-8 filenames (and disallowed control characters) cannot be mapped
+// losslessly or portably into XML text nodes such as <D:displayname>, so
+// PROPFIND rejects them with 403 while still allowing direct access via GET
+// and other methods.
+func isValidXMLText(s string) bool {
+	if !utf8.ValidString(s) {
+		return false
+	}
+	for _, r := range s {
+		if r == 0x09 || r == 0x0A || r == 0x0D ||
+			(r >= 0x20 && r <= 0xD7FF) ||
+			(r >= 0xE000 && r <= 0xFFFD) ||
+			(r >= 0x10000 && r <= 0x10FFFF) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
 // walkFS traverses filesystem fs starting at name up to depth levels.
 //
 // Allowed values for depth are 0, 1 or infiniteDepth. Each visited node
 // gets one callback, including any error opening or first reading a directory.
 // Later read failures are returned without repeating the callback.
-func walkFS(depth int, base, path_ string, info os.FileInfo, walkFn filepath.WalkFunc) error {
+func walkFS(depth int, base, path_ string, info os.FileInfo, recursion int, ancestors []os.FileInfo, state *walkState, walkFn filepath.WalkFunc) error {
 	// This implementation is based on Walk's code in the standard path/filepath package.
+	if state.maxItems > 0 && state.items >= state.maxItems {
+		_ = walkFn(path_, info, errTooManyItems)
+		return errTooManyItems
+	}
+	state.items++
+
+	if !isValidXMLText(path_) {
+		return walkFn(path_, info, errInvalidXMLName)
+	}
 	if depth == 0 || !info.IsDir() {
 		return walkFn(path_, info, nil)
+	}
+	if hasSameFile(ancestors, info) {
+		return walkFn(path_, info, errLoopDetected)
+	}
+	if recursion >= recursionMax {
+		return walkFn(path_, info, errRecursionTooDeep)
 	}
 
 	fullpath := path.Join(base, path_)
@@ -230,6 +300,8 @@ func walkFS(depth int, base, path_ string, info os.FileInfo, walkFn filepath.Wal
 		return walkFn(path_, info, err)
 	}
 	defer f.Close()
+
+	childAncestors := append(ancestors, info)
 
 	// Delay the directory response until the first read. Once streamed,
 	// its href cannot be reported again (RFC 4918 section 14.24).
@@ -256,12 +328,12 @@ func walkFS(depth int, base, path_ string, info os.FileInfo, walkFn filepath.Wal
 					log.Warn().Err(err).Str("Path", path.Join(fullpath, fi.Name())).Msg("follow symlink failed")
 				}
 			}
-			if fi.IsDir() {
-				if err := walkFS(depth-1, base, path.Join(path_, fi.Name()), passfi, walkFn); err != nil {
-					log.Warn().Err(err).Str("Path", path.Join(path_, fi.Name())).Msg("Incomplete directory listing")
+			childPath := path.Join(path_, fi.Name())
+			if err := walkFS(depth-1, base, childPath, passfi, recursion+1, childAncestors, state, walkFn); err != nil {
+				if errors.Is(err, errTooManyItems) {
+					return err
 				}
-			} else {
-				walkFn(path.Join(path_, fi.Name()), passfi, nil)
+				log.Warn().Err(err).Str("Path", childPath).Msg("Incomplete directory listing")
 			}
 		}
 
